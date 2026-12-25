@@ -259,6 +259,9 @@ def speak_clip(req: SpeakRequest):
     return {"audio": scan["audio"][req.label]}
 
 
+MAX_CORRECTIONS = 3
+
+
 class Correction(BaseModel):
     scan_id: str
     field: Literal["total_amount", "due_date"]
@@ -275,22 +278,38 @@ def correct(req: Correction):
         dec = to_decimal(req.value)
         if dec is None or dec < 0:
             raise HTTPException(400, "Enter a valid amount.")
-        bill["total_amount"] = (
-            int(dec) if dec == dec.to_integral_value() else float(dec)
-        )
+        old_dec = to_decimal(bill.get("total_amount"))
+        unchanged = old_dec is not None and old_dec == dec
+        new_val = int(dec) if dec == dec.to_integral_value() else float(dec)
     else:
         if isinstance(req.value, bool) or not str(req.value).strip():
             raise HTTPException(400, "Enter a due date.")
-        bill["due_date"] = str(req.value).strip()[:80]
+        new_val = str(req.value).strip()[:80]
+        unchanged = bill.get("due_date") == new_val
 
+    today = datetime.datetime.now(IST).date()
+    if unchanged:
+        return {
+            "bill": bill,
+            "math": check_total(bill.get("charges"), bill.get("total_amount")),
+            "days_left": days_left(bill.get("due_date"), today),
+            "summary": scan["summary"],
+            "changed": False,
+        }
+
+    if scan.get("corrections", 0) >= MAX_CORRECTIONS:
+        raise HTTPException(429, "Correction limit reached for this bill.")
+
+    scan["corrections"] = scan.get("corrections", 0) + 1
+    bill[req.field] = new_val
     scan["summary"] = build_summary(bill, scan["lang"])
     scan["audio"].clear()
-    today = datetime.datetime.now(IST).date()
     return {
         "bill": bill,
         "math": check_total(bill.get("charges"), bill.get("total_amount")),
         "days_left": days_left(bill.get("due_date"), today),
         "summary": scan["summary"],
+        "changed": True,
     }
 
 

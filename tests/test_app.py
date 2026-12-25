@@ -374,3 +374,47 @@ def test_no_correction_after_vote(client):
     )
     assert blocked.status_code == 409
     assert main.scans[scan_id]["bill"]["total_amount"] == 1234
+
+
+def test_correction_limit_and_unchanged_noop(client):
+    scan = client.post(
+        "/api/scan",
+        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        data={"lang": "en-IN"},
+    ).json()
+    scan_id = scan["scan_id"]
+
+    client.post("/api/speak", json={"scan_id": scan_id, "label": "A"})
+    assert len(client.speak_calls) == 1
+
+    # Unchanged values (including equivalent Decimal "1234.00") do not count or clear audio
+    same_amt = client.post(
+        "/api/correct",
+        json={"scan_id": scan_id, "field": "total_amount", "value": "1234.00"},
+    )
+    assert same_amt.status_code == 200
+    assert main.scans[scan_id].get("corrections", 0) == 0
+    assert "A" in main.scans[scan_id]["audio"]
+
+    same_due = client.post(
+        "/api/correct",
+        json={"scan_id": scan_id, "field": "due_date", "value": "  10 January 2027  "},
+    )
+    assert same_due.status_code == 200
+    assert main.scans[scan_id].get("corrections", 0) == 0
+    assert "A" in main.scans[scan_id]["audio"]
+
+    # Three actual changes succeed; the fourth returns 429
+    for amount in (1250, 1260, 1270):
+        r = client.post(
+            "/api/correct",
+            json={"scan_id": scan_id, "field": "total_amount", "value": amount},
+        )
+        assert r.status_code == 200
+
+    over = client.post(
+        "/api/correct",
+        json={"scan_id": scan_id, "field": "total_amount", "value": 1280},
+    )
+    assert over.status_code == 429
+    assert main.scans[scan_id]["bill"]["total_amount"] == 1270

@@ -371,6 +371,9 @@ function wireEditor(field, editor, getInitial) {
         return;
       }
 
+      editor.form.hidden = true;
+      if (data.changed === false) return;
+
       current.edited[field] = true;
       current.clips = {};
       current.labLoadedScanId = null;
@@ -379,7 +382,6 @@ function wireEditor(field, editor, getInitial) {
         $(id).removeAttribute("src");
         $(id).load();
       }
-      editor.form.hidden = true;
 
       updateStubAndMath(data.bill, data.days_left, data.math, data.summary);
       requestMainAudio();
