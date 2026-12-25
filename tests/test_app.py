@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import os
 from datetime import date
@@ -512,3 +514,64 @@ def test_logs_skip_bill_text(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "500" in out and "req-123" in out
     assert "Sunbeam" not in out and "1234" not in out
+
+
+def vote(client, comment="", ratings=None):
+    scan_id = client.post(
+        "/api/scan",
+        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        data={"lang": "hi-IN"},
+    ).json()["scan_id"]
+    body = {
+        "scan_id": scan_id,
+        "winner": "A",
+        "caught": {
+            "A": {"amount": True, "date": True, "names": True},
+            "B": {"amount": False, "date": True, "names": False},
+        },
+        "comment": comment,
+        "share_script": False,
+    }
+    if ratings is not None:
+        body["ratings"] = ratings
+    return client.post("/api/feedback", json=body)
+
+
+def test_report_needs_token(client, monkeypatch):
+    monkeypatch.setattr(main, "ADMIN_TOKEN", "")
+    assert client.get("/api/report.csv").status_code == 403
+    assert client.get("/api/report.csv", headers={"X-Admin-Token": ""}).status_code == 403
+
+    monkeypatch.setattr(main, "ADMIN_TOKEN", "s3cret")
+    assert client.get("/api/report.csv").status_code == 403
+    assert client.get("/api/report.csv", headers={"X-Admin-Token": "nope"}).status_code == 403
+    ok = client.get("/api/report.csv", headers={"X-Admin-Token": "s3cret"})
+    assert ok.status_code == 200
+    assert ok.headers["content-type"].startswith("text/csv")
+
+
+def test_csv_escapes_formulas(client, monkeypatch):
+    monkeypatch.setattr(main, "ADMIN_TOKEN", "s3cret")
+    bad = vote(client, ratings={"A": {"clarity": 6}})
+    assert bad.status_code == 422
+
+    ok = vote(
+        client,
+        comment='=HYPERLINK("http://x")',
+        ratings={"A": {"clarity": 5, "pacing": 4, "issue": "numbers"}, "B": {"clarity": 2}},
+    )
+    assert ok.status_code == 200
+
+    text = client.get("/api/report.csv", headers={"X-Admin-Token": "s3cret"}).text
+    rows = list(csv.DictReader(io.StringIO(text)))
+    assert len(rows) == 2
+    by_label = {r["label"]: r for r in rows}
+    assert by_label["A"]["comment"].startswith("'=")
+    assert by_label["A"]["clarity"] == "5"
+    assert by_label["A"]["issue"] == "numbers"
+    assert by_label["A"]["voice"] == main.VOICES["hi-IN"]
+    assert by_label["A"]["language"] == "hi-IN"
+    assert by_label["B"]["clarity"] == "2"
+    assert {r["model"] for r in rows} == {"bulbul:v4-flash", "bulbul:v4-pro"}
+    assert main.safe_cell("+1") == "'+1" and main.safe_cell("-2") == "'-2"
+    assert main.safe_cell("@x") == "'@x" and main.safe_cell("fine") == "fine"

@@ -672,7 +672,7 @@ function resetVoiceLab(enabled) {
   $("model-reveal-b").hidden = true;
   $("model-reveal-b").textContent = "";
   $("lab-form")
-    .querySelectorAll("input, textarea")
+    .querySelectorAll("input, textarea, select")
     .forEach((el) => {
       el.disabled = false;
     });
@@ -718,6 +718,62 @@ $("lab-details").addEventListener("toggle", () => {
 });
 $("lab-retry-btn").addEventListener("click", () => loadVoiceLabClips());
 
+const RATING_KEYS = [
+  ["clarity", "Clarity"],
+  ["pronunciation", "Pronunciation"],
+  ["naturalness", "Naturalness"],
+  ["pacing", "Pacing"],
+];
+const ISSUES = [
+  ["", "No issue"],
+  ["numbers", "Numbers or amounts"],
+  ["dates", "Dates"],
+  ["names", "Names"],
+  ["pronunciation", "Pronunciation"],
+  ["speed", "Too fast or slow"],
+  ["robotic", "Sounded robotic"],
+  ["other", "Other"],
+];
+
+for (const v of ["a", "b"]) {
+  const card = $(`caught-${v}-amount`).closest("fieldset");
+  const box = document.createElement("div");
+  box.className = "ratings";
+  const prompt = document.createElement("p");
+  prompt.className = "ticks-prompt";
+  prompt.textContent = "Optional ratings (1 = poor, 5 = great):";
+  box.append(prompt);
+  for (const [key, label] of [...RATING_KEYS, ["issue", "Main issue"]]) {
+    const row = document.createElement("label");
+    row.className = "rating-row";
+    const name = document.createElement("span");
+    name.textContent = label;
+    const sel = document.createElement("select");
+    sel.id = `rate-${v}-${key}`;
+    const opts =
+      key === "issue" ? ISSUES : [["", "–"], ...[1, 2, 3, 4, 5].map((n) => [String(n), String(n)])];
+    for (const [val, text] of opts) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = text;
+      sel.append(o);
+    }
+    row.append(name, sel);
+    box.append(row);
+  }
+  card.append(box);
+}
+
+function readRatings(v) {
+  const out = {};
+  for (const [key] of RATING_KEYS) {
+    const val = $(`rate-${v}-${key}`).value;
+    out[key] = val ? Number(val) : null;
+  }
+  out.issue = $(`rate-${v}-issue`).value || null;
+  return out;
+}
+
 $("lab-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (current.voted || !current.scanId) return;
@@ -752,6 +808,7 @@ $("lab-form").addEventListener("submit", async (e) => {
       },
     },
     comment: $("lab-comment").value.trim().slice(0, 300),
+    ratings: { A: readRatings("a"), B: readRatings("b") },
     share_script: $("share-script").checked,
   };
 
@@ -777,7 +834,7 @@ $("lab-form").addEventListener("submit", async (e) => {
     syncEditLock();
     submitBtn.textContent = "Vote saved";
     $("lab-form")
-      .querySelectorAll("input, textarea")
+      .querySelectorAll("input, textarea, select")
       .forEach((el) => {
         el.disabled = true;
       });

@@ -1,12 +1,12 @@
-import base64, datetime, io, json, os, random, re, textwrap, time, uuid, wave
+import base64, csv, datetime, io, json, os, random, re, secrets, textwrap, time, uuid, wave
 from pathlib import Path
 from typing import Literal
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sarvamai import SarvamAI
 from billing import check_total, days_left, to_decimal
 
@@ -17,6 +17,7 @@ IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
 load_dotenv(ROOT / ".env")
 KEY = os.getenv("SARVAM_API_KEY", "")
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")
 TTS_MODELS = [
     m.strip()
     for m in (os.getenv("TTS_MODELS") or "bulbul:v4-flash,bulbul:v4-pro").split(",")
@@ -415,10 +416,28 @@ class CaughtPair(BaseModel):
     B: Caught
 
 
+Issue = Literal["numbers", "dates", "names", "pronunciation", "speed", "robotic", "other"]
+RATING_KEYS = ("clarity", "pronunciation", "naturalness", "pacing")
+
+
+class VoiceRating(BaseModel):
+    clarity: int | None = Field(None, ge=1, le=5)
+    pronunciation: int | None = Field(None, ge=1, le=5)
+    naturalness: int | None = Field(None, ge=1, le=5)
+    pacing: int | None = Field(None, ge=1, le=5)
+    issue: Issue | None = None
+
+
+class RatingPair(BaseModel):
+    A: VoiceRating = Field(default_factory=VoiceRating)
+    B: VoiceRating = Field(default_factory=VoiceRating)
+
+
 class Feedback(BaseModel):
     scan_id: str
     winner: Literal["A", "B", "same"]
     caught: CaughtPair
+    ratings: RatingPair = Field(default_factory=RatingPair)
     comment: str = ""
     share_script: bool = False
 
@@ -432,9 +451,11 @@ def feedback(v: Feedback):
         raise HTTPException(404, "Voice comparison is disabled.")
     entry = {
         "lang": scan["lang"],
+        "voice": VOICES[scan["lang"]],
         "models": scan["models"],
         "winner": v.winner,
         "caught": v.caught.model_dump(),
+        "ratings": v.ratings.model_dump(),
         "comment": v.comment.strip()[:300],
     }
     if v.share_script:
@@ -472,3 +493,44 @@ def results():
             for k in ("amount", "date", "names"):
                 t[k] += int(bool(v.get(k)))
     return totals
+
+
+def safe_cell(value) -> str:
+    text = "" if value is None else str(value)
+    # Stop spreadsheets from running cells as formulas.
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+@app.get("/api/report.csv")
+def report(x_admin_token: str | None = Header(None)):
+    if not ADMIN_TOKEN or not secrets.compare_digest(x_admin_token or "", ADMIN_TOKEN):
+        raise HTTPException(403, "Admin token required.")
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(
+        ["model", "voice", "language", "label", "preferred", "caught_amount",
+         "caught_date", "caught_names", *RATING_KEYS, "issue", "comment"]
+    )
+    lines = LOG.read_text(encoding="utf-8").splitlines() if LOG.exists() else []
+    for line in lines:
+        if not line.strip():
+            continue
+        v = json.loads(line)
+        if "models" not in v:
+            continue  # shortcut: legacy single-model rows lack ratings, skipped from CSV
+        for label, model in v["models"].items():
+            caught = v.get("caught", {}).get(label, {})
+            rating = (v.get("ratings") or {}).get(label) or {}
+            preferred = "same" if v.get("winner") == "same" else v.get("winner") == label
+            w.writerow(
+                [safe_cell(model), safe_cell(v.get("voice") or VOICES.get(v["lang"])),
+                 safe_cell(v["lang"]), label, preferred,
+                 caught.get("amount"), caught.get("date"), caught.get("names"),
+                 *(rating.get(k) for k in RATING_KEYS), safe_cell(rating.get("issue")),
+                 safe_cell(v.get("comment"))]
+            )
+    return Response(
+        out.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="voice-report.csv"'},
+    )
