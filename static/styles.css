@@ -156,6 +156,27 @@ a.btn-secondary {
   text-decoration: none;
 }
 
+.tool-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.share-preview {
+  display: grid;
+  gap: 0.6rem;
+  justify-items: start;
+  margin-top: 0.85rem;
+}
+
+.share-preview canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1.5px solid var(--line);
+  border-radius: 0.45rem;
+}
+
 .status:empty {
   display: none;
 }

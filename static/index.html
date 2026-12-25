@@ -154,6 +154,19 @@
         </details>
       </section>
       <section id="tools-section" class="tools-section" aria-label="Scan tools">
+        <div class="tool-block" id="share-block">
+          <h2>Share and remind</h2>
+          <p class="hint">The card shows only the amount, due date and units. No name, provider or bill photo.</p>
+          <p id="share-empty" class="hint" hidden>Nothing to share yet: the amount and due date were not found.</p>
+          <div class="tool-actions">
+            <button type="button" id="share-make-btn" class="btn-secondary">Preview share card</button>
+            <a id="ics-link" class="btn-secondary" download="bill-due-date.ics" hidden>Add due date to calendar</a>
+          </div>
+          <div id="share-preview" class="share-preview" hidden>
+            <canvas id="share-canvas" width="1200" height="675" role="img" aria-label="Share card preview"></canvas>
+            <a id="share-download" class="btn-primary" download="hisab-bill.png">Download image</a>
+          </div>
+        </div>
         <div class="tool-block">
           <h2>Privacy</h2>
           <button type="button" id="delete-scan-btn" class="btn-secondary">Delete this scan</button>
@@ -182,6 +195,7 @@
     </div>
   </dialog>
 
+  <script src="/static/share.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

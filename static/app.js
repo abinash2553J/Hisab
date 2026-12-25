@@ -962,6 +962,9 @@ function renderTranscript(summary, segs) {
 }
 
 function updateStubAndMath(bill, daysLeft, math, summary, segs) {
+  current.bill = bill;
+  current.daysLeft = daysLeft;
+  refreshShare();
   const notes = current.notes || {};
 
   $("stub-provider").textContent = bill.provider || "Bill";
@@ -1135,6 +1138,42 @@ async function prepareImage(file) {
 }
 
 $("upload-btn").addEventListener("click", () => $("file").click());
+
+function refreshShare() {
+  const bill = current.bill || {};
+  const hasTotal = bill.total_amount != null && bill.total_amount !== "";
+  const hasDate = current.daysLeft != null;
+  $("share-make-btn").hidden = !hasTotal;
+  $("share-preview").hidden = true;
+  $("share-download").removeAttribute("href");
+  $("share-empty").hidden = hasTotal || hasDate;
+  const ics = $("ics-link");
+  if (hasDate) {
+    const text = HisabShare.icsFor(
+      HisabShare.dueDate(current.daysLeft),
+      hasTotal ? formatAmount(bill.total_amount) : null
+    );
+    ics.href = `data:text/calendar;charset=utf-8,${encodeURIComponent(text)}`;
+    ics.hidden = false;
+  } else {
+    ics.removeAttribute("href");
+    ics.hidden = true;
+  }
+}
+
+$("share-make-btn").addEventListener("click", async () => {
+  const bill = current.bill || {};
+  if (bill.total_amount == null || bill.total_amount === "") return;
+  if (document.fonts?.ready) await document.fonts.ready;
+  const canvas = $("share-canvas");
+  HisabShare.drawCard(canvas, {
+    amount: formatAmount(bill.total_amount),
+    due: formatPrinted(bill.due_date),
+    units: bill.units_kwh != null && bill.units_kwh !== "" ? `${bill.units_kwh} kWh` : null,
+  });
+  $("share-download").href = canvas.toDataURL("image/png");
+  $("share-preview").hidden = false;
+});
 
 $("delete-scan-btn").addEventListener("click", async () => {
   const scanId = current.scanId;
