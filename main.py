@@ -1,47 +1,81 @@
-import json, os, time, datetime
+import base64, datetime, io, json, os, random, re, textwrap, time, uuid, wave
 from pathlib import Path
+from typing import Literal
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from sarvamai import SarvamAI
-import base64, io, random, re, textwrap, wave
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from sarvamai import SarvamAI
+from billing import days_left
 
-MODELS = ["bulbul:v4-flash", "bulbul:v4-pro"]
-LOG = Path(__file__).with_name("results.jsonl")
+ROOT = Path(__file__).parent
+LOG = ROOT / "results.jsonl"
+STATIC_DIR = ROOT / "static"
+IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
-load_dotenv(Path(__file__).with_name(".env"))
-KEY = os.environ["SARVAM_API_KEY"]
+load_dotenv(ROOT / ".env")
+KEY = os.getenv("SARVAM_API_KEY", "")
+TTS_MODELS = [
+    m.strip()
+    for m in (os.getenv("TTS_MODELS") or "bulbul:v4-flash,bulbul:v4-pro").split(",")
+    if m.strip()
+]
 client = SarvamAI(api_subscription_key=KEY)
 app = FastAPI()
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-VOICES = {"en-IN": "simran_en_customer", "hi-IN": "aparna_hi_customer",
-          "od-IN": "aparna_hi_customer"}
+VOICES = {
+    "en-IN": "simran_en_customer",
+    "hi-IN": "aparna_hi_customer",
+    "od-IN": "aparna_hi_customer",
+}
 DAILY_LIMIT = 15
+MAX_SCANS = 50
 used = {}
+# shortcut: in-memory 50-scan cache clears on restart, move to shared store if running multiple workers
+scans = {}
+
 
 def text_field(d):
     return {"type": "string", "description": d}
 
+
 def num_field(d):
     return {"type": "number", "description": d}
 
-SCHEMA = {"type": "object", "properties": {
-    "provider": text_field("Company that issued the bill"),
-    "due_date": text_field("Last date to pay, like 15 January 2027"),
-    "total_amount": num_field("Total amount payable by the due date, in INR"),
-    "late_fee": num_field("Late payment charge printed on the bill, in INR"),
-    "charges": {"type": "array", "description": "Each charge line on the bill",
-        "items": {"type": "object", "properties": {
-            "description": text_field("Charge name as printed"),
-            "amount": num_field("Amount in INR"),
-            "kind": text_field("One word: basic, usage, tax or extra. "
-                "extra means add-ons, penalties, arrears or other fees")}}}}}
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "provider": text_field("Company that issued the bill"),
+        "due_date": text_field("Last date to pay, like 15 January 2027"),
+        "total_amount": num_field("Total amount payable by the due date, in INR"),
+        "late_fee": num_field("Late payment charge printed on the bill, in INR"),
+        "charges": {
+            "type": "array",
+            "description": "Each charge line on the bill",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "description": text_field("Charge name as printed"),
+                    "amount": num_field("Amount in INR"),
+                    "kind": text_field(
+                        "One word: basic, usage, tax or extra. "
+                        "extra means add-ons, penalties, arrears or other fees"
+                    ),
+                },
+            },
+        },
+    },
+}
+
 
 def extract(name, data, mime):
-    job = client.doc_ai.extract(file=[(name, data, mime)],
-                                schema=json.dumps(SCHEMA), language="en-IN")
+    job = client.doc_ai.extract(
+        file=[(name, data, mime)], schema=json.dumps(SCHEMA), language="en-IN"
+    )
     for _ in range(40):
         status = client.doc_ai.get_status(job_id=job.job_id).status
         if status in ("completed", "partially_completed"):
@@ -51,30 +85,41 @@ def extract(name, data, mime):
         time.sleep(3)
     raise HTTPException(502, "Could not read the bill. Try a clearer photo.")
 
+
 def post(path, body):
-    r = httpx.post(f"https://api.sarvam.ai/{path}", json=body,
-                   headers={"api-subscription-key": KEY}, timeout=90)
+    r = httpx.post(
+        f"https://api.sarvam.ai/{path}",
+        json=body,
+        headers={"api-subscription-key": KEY},
+        timeout=90,
+    )
     if r.status_code != 200:
         print(path, r.status_code, r.text)
         raise HTTPException(502, "Sarvam could not create the summary.")
     return r.json()
 
+
 def summarise(b):
     parts = [f"This is your bill from {b.get('provider') or 'your provider'}."]
     total, due = b.get("total_amount"), b.get("due_date")
-    parts.append(f"The total amount is {total} rupees." if total is not None
-                 else "I could not find the total amount.")
-    parts.append(f"Pay it by {due}." if due
-                 else "I could not find the due date.")
+    parts.append(
+        f"The total amount is {total} rupees."
+        if total is not None
+        else "I could not find the total amount."
+    )
+    parts.append(f"Pay it by {due}." if due else "I could not find the due date.")
     if b.get("late_fee"):
         parts.append(f"If you pay late, the extra fee is {b['late_fee']} rupees.")
-    extras = [c for c in b.get("charges") or []
-              if (c.get("kind") or "").lower() == "extra"]
+    extras = [
+        c for c in b.get("charges") or [] if (c.get("kind") or "").lower() == "extra"
+    ]
     if extras:
-        items = ", ".join(f"{c.get('description')}, {c.get('amount')} rupees"
-                          for c in extras[:4])
+        items = ", ".join(
+            f"{c.get('description')}, {c.get('amount')} rupees" for c in extras[:4]
+        )
         parts.append(f"Look carefully at these charges: {items}.")
     return " ".join(parts)[:900]
+
 
 def chunks(text, limit=450):
     out, cur = [], ""
@@ -87,13 +132,21 @@ def chunks(text, limit=450):
                 cur = f"{cur} {piece}".strip()
     return out + [cur] if cur else out
 
+
 def speak(text, lang, model):
     out = io.BytesIO()
     with wave.open(out, "wb") as joined:
         for i, part in enumerate(chunks(text)):
-            r = post("text-to-speech", {
-                "text": part, "language_code": lang, "model": model,
-                "speaker": VOICES[lang], "pace": 0.9})
+            r = post(
+                "text-to-speech",
+                {
+                    "text": part,
+                    "language_code": lang,
+                    "model": model,
+                    "speaker": VOICES[lang],
+                    "pace": 0.9,
+                },
+            )
             if r.get("warnings"):
                 print(model, r.get("request_id"), r["warnings"])
             with wave.open(io.BytesIO(base64.b64decode(r["audios"][0]))) as clip:
@@ -102,9 +155,18 @@ def speak(text, lang, model):
                 joined.writeframes(clip.readframes(clip.getnframes()))
     return base64.b64encode(out.getvalue()).decode()
 
+
+def get_scan(scan_id: str):
+    scan = scans.get(scan_id)
+    if not scan:
+        raise HTTPException(404, "Scan the bill again.")
+    return scan
+
+
 @app.get("/")
 def home():
-    return FileResponse("static/index.html")
+    return FileResponse(STATIC_DIR / "index.html")
+
 
 @app.post("/api/scan")
 def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
@@ -113,46 +175,126 @@ def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
     data = file.file.read(5_000_001)
     if len(data) > 5_000_000:
         raise HTTPException(413, "Image is too large.")
-    today = datetime.date.today()
+    today = datetime.datetime.now(IST).date()
     if used.get(today, 0) >= DAILY_LIMIT:
         raise HTTPException(429, "Today's demo limit is reached.")
     used[today] = used.get(today, 0) + 1
 
     res = extract("bill.jpg", data, "image/jpeg")
-    summary = summarise(res.result)
+    bill = res.result or {}
+    summary = summarise(bill)
     if lang != "en-IN":
-        summary = post("translate", {
-            "input": summary, "source_language_code": "en-IN",
-            "target_language_code": lang, "model": "mayura:v1",
-            "mode": "formal"})["translated_text"]
-        clips = [{"model": m, "audio": speak(summary, lang, m)} for m in MODELS]
-    random.shuffle(clips)
-    return {"bill": res.result, "notes": res.annotations,
-            "summary": summary, "clips": clips}
+        summary = post(
+            "translate",
+            {
+                "input": summary,
+                "source_language_code": "en-IN",
+                "target_language_code": lang,
+                "model": "mayura:v1",
+                "mode": "formal",
+            },
+        )["translated_text"]
 
-class Vote(BaseModel):
-    model: str
-    lang: str
-    amount: bool
-    date: bool
-    names: bool
+    pool = list(TTS_MODELS[:2])
+    random.shuffle(pool)
+    models = dict(zip(("A", "B"), pool))
+    scan_id = uuid.uuid4().hex
+    while len(scans) >= MAX_SCANS:
+        scans.pop(next(iter(scans)))
+    scans[scan_id] = {
+        "lang": lang,
+        "summary": summary,
+        "models": models,
+        "audio": {},
+    }
+    return {
+        "scan_id": scan_id,
+        "bill": bill,
+        "notes": res.annotations or {},
+        "summary": summary,
+        "days_left": days_left(bill.get("due_date"), today),
+        "voice_lab": len(models) > 1,
+    }
+
+
+class SpeakRequest(BaseModel):
+    scan_id: str
+    label: Literal["A", "B"]
+
+
+@app.post("/api/speak")
+def speak_clip(req: SpeakRequest):
+    scan = get_scan(req.scan_id)
+    model = scan["models"].get(req.label)
+    if not model:
+        raise HTTPException(404, "Voice not available.")
+    if req.label not in scan["audio"]:
+        scan["audio"][req.label] = speak(scan["summary"], scan["lang"], model)
+    return {"audio": scan["audio"][req.label]}
+
+
+class Caught(BaseModel):
+    amount: bool = False
+    date: bool = False
+    names: bool = False
+
+
+class CaughtPair(BaseModel):
+    A: Caught
+    B: Caught
+
+
+class Feedback(BaseModel):
+    scan_id: str
+    winner: Literal["A", "B", "same"]
+    caught: CaughtPair
+    comment: str = ""
+    share_script: bool = False
+
 
 @app.post("/api/feedback")
-def feedback(v: Vote):
-    if v.model not in MODELS or v.lang not in VOICES:
-        raise HTTPException(400, "Unknown model or language.")
+def feedback(v: Feedback):
+    scan = get_scan(v.scan_id)
+    if "B" not in scan["models"]:
+        raise HTTPException(404, "Voice comparison is disabled.")
+    entry = {
+        "lang": scan["lang"],
+        "models": scan["models"],
+        "winner": v.winner,
+        "caught": v.caught.model_dump(),
+        "comment": v.comment.strip()[:300],
+    }
+    if v.share_script:
+        entry["script"] = scan["summary"]
     with LOG.open("a", encoding="utf-8") as f:
-        f.write(v.model_dump_json() + "\n")
-    return {"ok": True}
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return {"models": scan["models"]}
+
 
 @app.get("/api/results")
 def results():
     totals = {}
     lines = LOG.read_text(encoding="utf-8").splitlines() if LOG.exists() else []
-    for v in map(json.loads, lines):
-        t = totals.setdefault(f"{v['model']} {v['lang']}",
-                              {"votes": 0, "amount": 0, "date": 0, "names": 0})
-        t["votes"] += 1
-        for k in ("amount", "date", "names"):
-            t[k] += v[k]
+    for line in lines:
+        if not line.strip():
+            continue
+        v = json.loads(line)
+        if "models" in v:
+            for label, model in v["models"].items():
+                t = totals.setdefault(
+                    f"{model} {v['lang']}",
+                    {"votes": 0, "preferred": 0, "amount": 0, "date": 0, "names": 0},
+                )
+                t["votes"] += 1
+                t["preferred"] += int(v.get("winner") == label)
+                for k in ("amount", "date", "names"):
+                    t[k] += int(bool(v["caught"][label][k]))
+        elif "model" in v:
+            t = totals.setdefault(
+                f"{v['model']} {v['lang']}",
+                {"votes": 0, "preferred": 0, "amount": 0, "date": 0, "names": 0},
+            )
+            t["votes"] += 1
+            for k in ("amount", "date", "names"):
+                t[k] += int(bool(v.get(k)))
     return totals
