@@ -575,3 +575,71 @@ def test_csv_escapes_formulas(client, monkeypatch):
     assert {r["model"] for r in rows} == {"bulbul:v4-flash", "bulbul:v4-pro"}
     assert main.safe_cell("+1") == "'+1" and main.safe_cell("-2") == "'-2"
     assert main.safe_cell("@x") == "'@x" and main.safe_cell("fine") == "fine"
+
+
+def scan_bill(client, monkeypatch, bill):
+    monkeypatch.setattr(
+        main, "extract", lambda name, data, mime: SimpleNamespace(result=bill, annotations={})
+    )
+    r = client.post(
+        "/api/scan",
+        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        data={"lang": "en-IN"},
+    )
+    assert r.status_code == 200
+    return r.json()["scan_id"]
+
+
+def test_compare_new_charge(client, monkeypatch):
+    prev_id = scan_bill(client, monkeypatch, SAMPLE_BILL)
+    cur_bill = {
+        **SAMPLE_BILL,
+        "total_amount": 1284,
+        "units_kwh": 200,
+        "charges": [
+            {"description": "  FIXED CHARGE ", "amount": 80, "kind": "basic"},
+            {"description": "Energy charge (186 units)", "amount": 900, "kind": "usage"},
+            {"description": "Green energy cess", "amount": 25, "kind": "extra"},
+        ],
+    }
+    cur_id = scan_bill(client, monkeypatch, cur_bill)
+
+    r = client.post("/api/compare", json={"previous_id": prev_id, "current_id": cur_id})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["provider_differs"] is False
+    assert body["total"] == {"previous": 1234, "current": 1284, "change": 50, "percent": 4.1}
+    assert body["units"]["change"] == 14
+    by_status = {}
+    for ch in body["charges"]:
+        by_status.setdefault(ch["status"], []).append(ch["name"])
+    assert by_status["same"] == ["FIXED CHARGE"]
+    assert by_status["changed"] == ["Energy charge (186 units)"]
+    assert by_status["new"] == ["Green energy cess"]
+    assert set(by_status["gone"]) == {
+        "Electricity duty", "Meter rent", "Previous arrears", "Late payment surcharge (last bill)"
+    }
+
+    other_id = scan_bill(client, monkeypatch, {**cur_bill, "provider": "Other Power Ltd"})
+    r2 = client.post("/api/compare", json={"previous_id": prev_id, "current_id": other_id})
+    assert r2.json()["provider_differs"] is True
+
+    assert client.post("/api/compare", json={"previous_id": cur_id, "current_id": cur_id}).status_code == 400
+    assert client.post("/api/compare", json={"previous_id": "gone", "current_id": cur_id}).status_code == 404
+
+
+def test_compare_zero_baseline(client, monkeypatch):
+    prev_id = scan_bill(
+        client, monkeypatch,
+        {"provider": "Sunbeam Power Company", "total_amount": 0, "units_kwh": None,
+         "charges": [{"description": "Meter rent", "amount": 0, "kind": "extra"}]},
+    )
+    cur_id = scan_bill(
+        client, monkeypatch,
+        {"provider": "Sunbeam Power Company", "total_amount": 500, "units_kwh": 90,
+         "charges": [{"description": "Meter rent", "amount": 40, "kind": "extra"}]},
+    )
+    body = client.post("/api/compare", json={"previous_id": prev_id, "current_id": cur_id}).json()
+    assert body["total"]["change"] == 500 and body["total"]["percent"] is None
+    assert body["units"] == {"previous": None, "current": 90, "change": None, "percent": None}
+    assert body["charges"][0]["change"] == 40 and body["charges"][0]["percent"] is None

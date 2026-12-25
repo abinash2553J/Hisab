@@ -1139,6 +1139,85 @@ async function prepareImage(file) {
 
 $("upload-btn").addEventListener("click", () => $("file").click());
 
+function resetCompare() {
+  $("compare-block").hidden = !current.prevScanId;
+  $("compare-status").textContent = "";
+  $("compare-result").textContent = "";
+}
+
+function describeChange(label, row, unit) {
+  const fmt = (v) => (v == null ? "Not found" : unit ? `${v} ${unit}` : formatAmount(v));
+  let text = `${label}: ${fmt(row.previous)} → ${fmt(row.current)}`;
+  if (row.change != null) {
+    const n = Number(row.change);
+    const size = unit ? `${Math.abs(n)} ${unit}` : `₹${Math.abs(n)}`;
+    const pct = row.percent != null ? `, ${Math.abs(Number(row.percent))}%` : "";
+    text += n === 0 ? " (no change)" : ` (${n > 0 ? "up" : "down"} ${size}${pct})`;
+  }
+  return text;
+}
+
+function renderCompare(data) {
+  const box = $("compare-result");
+  box.textContent = "";
+  const add = (tag, text, className) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    if (className) el.className = className;
+    box.append(el);
+    return el;
+  };
+  if (data.provider_differs) {
+    add("p", "These bills are from different providers, so the comparison may not line up.", "math-warning");
+  }
+  add("p", describeChange("Total", data.total));
+  if (data.units.previous != null || data.units.current != null) {
+    add("p", describeChange("Units", data.units, "kWh"));
+  }
+  const list = document.createElement("ul");
+  list.className = "compare-list";
+  for (const ch of data.charges) {
+    const li = document.createElement("li");
+    if (ch.status === "new") li.textContent = `New: ${ch.name}, ${formatAmount(ch.current)}`;
+    else if (ch.status === "gone") li.textContent = `Gone: ${ch.name} (was ${formatAmount(ch.previous)})`;
+    else li.textContent = describeChange(ch.name, ch);
+    list.append(li);
+  }
+  if (data.charges.length) box.append(list);
+}
+
+$("compare-btn").addEventListener("click", async () => {
+  const previousId = current.prevScanId;
+  const currentId = current.scanId;
+  if (!previousId || !currentId) return;
+  const btn = $("compare-btn");
+  btn.disabled = true;
+  $("compare-status").textContent = "Comparing…";
+  try {
+    const res = await fetch("/api/compare", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ previous_id: previousId, current_id: currentId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (currentId !== current.scanId) return;
+    if (res.status === 404) {
+      current.prevScanId = null;
+      $("compare-status").textContent = "Your last scan is no longer available. Scan it again to compare.";
+      return;
+    }
+    if (!res.ok) throw new Error(data.detail || "Could not compare the bills.");
+    $("compare-status").textContent = "";
+    renderCompare(data);
+  } catch (err) {
+    if (currentId !== current.scanId) return;
+    $("compare-status").textContent =
+      err instanceof TypeError ? "Could not reach the server." : err.message || "Could not compare the bills.";
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 function refreshShare() {
   const bill = current.bill || {};
   const hasTotal = bill.total_amount != null && bill.total_amount !== "";
@@ -1186,6 +1265,7 @@ $("delete-scan-btn").addEventListener("click", async () => {
     if (scanId !== current.scanId) return;
     current.requestNo++;
     current.scanId = null;
+    if (current.lastScanId === scanId) current.lastScanId = null;
     current.clips = {};
     stopMainAudio();
     stopAllAudio();
@@ -1237,9 +1317,12 @@ $("file").addEventListener("change", async () => {
     $("bill-img").src = current.blobUrl;
     $("dialog-img").src = current.blobUrl;
     current.scanId = data.scan_id;
+    current.prevScanId = current.lastScanId || null;
+    current.lastScanId = data.scan_id;
     current.clips = {};
 
     renderBill(data);
+    resetCompare();
     $("status").textContent = "";
     requestMainAudio();
   } catch (err) {

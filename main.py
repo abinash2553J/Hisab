@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sarvamai import SarvamAI
-from billing import check_total, days_left, to_decimal
+from billing import check_total, compare_bills, days_left, to_decimal
 
 ROOT = Path(__file__).parent
 LOG = ROOT / "results.jsonl"
@@ -320,6 +320,19 @@ def delete_scan(scan_id: str):
     if scans.pop(scan_id, None) is None:
         raise HTTPException(404, "Scan the bill again.")
     return {"deleted": True}
+
+
+class CompareRequest(BaseModel):
+    previous_id: str
+    current_id: str
+
+
+@app.post("/api/compare")
+def compare(req: CompareRequest):
+    if req.previous_id == req.current_id:
+        raise HTTPException(400, "Pick two different scans.")
+    previous, current = get_scan(req.previous_id), get_scan(req.current_id)
+    return compare_bills(previous["bill"], current["bill"])
 
 
 class SpeakRequest(BaseModel):
