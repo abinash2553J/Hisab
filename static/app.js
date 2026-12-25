@@ -480,8 +480,15 @@ const stubMeta = (() => {
   glossaryList.id = "glossary-list";
   glossaryList.className = "glossary-list";
   glossaryDetails.append(glossarySummary, glossaryList);
-  const voiceLab = $("voice-lab");
-  if (voiceLab?.parentElement) voiceLab.parentElement.insertBefore(glossaryDetails, voiceLab);
+  const tools = $("tools-section");
+  const extrasHead = tools?.querySelector?.(".extras-head");
+  if (tools) {
+    if (extrasHead?.nextSibling) tools.insertBefore(glossaryDetails, extrasHead.nextSibling);
+    else tools.insertBefore(glossaryDetails, tools.firstChild || null);
+  } else {
+    const voiceLab = $("voice-lab");
+    if (voiceLab?.parentElement) voiceLab.parentElement.insertBefore(glossaryDetails, voiceLab);
+  }
 
   return {
     period,
@@ -676,6 +683,11 @@ function resetVoiceLab(enabled) {
     .forEach((el) => {
       el.disabled = false;
     });
+  $("lab-form")
+    .querySelectorAll?.("details.ratings-disclosure")
+    ?.forEach((d) => {
+      d.open = false;
+    });
 }
 
 async function loadVoiceLabClips() {
@@ -736,13 +748,14 @@ const ISSUES = [
 ];
 
 for (const v of ["a", "b"]) {
-  const card = $(`caught-${v}-amount`).closest("fieldset");
+  const card = $(`caught-${v}-amount`)?.closest?.("fieldset");
+  if (!card) continue;
+  const disclosure = document.createElement("details");
+  disclosure.className = "ratings-disclosure";
+  const discSummary = document.createElement("summary");
+  discSummary.textContent = "Optional 1–5 ratings & main issue";
   const box = document.createElement("div");
   box.className = "ratings";
-  const prompt = document.createElement("p");
-  prompt.className = "ticks-prompt";
-  prompt.textContent = "Optional ratings (1 = poor, 5 = great):";
-  box.append(prompt);
   for (const [key, label] of [...RATING_KEYS, ["issue", "Main issue"]]) {
     const row = document.createElement("label");
     row.className = "rating-row";
@@ -761,7 +774,8 @@ for (const v of ["a", "b"]) {
     row.append(name, sel);
     box.append(row);
   }
-  card.append(box);
+  disclosure.append(discSummary, box);
+  card.append(disclosure);
 }
 
 function readRatings(v) {
@@ -860,11 +874,14 @@ $("lab-form").addEventListener("submit", async (e) => {
   }
 });
 
+const INR_FMT = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 });
+
 function formatAmount(value) {
   if (value == null || value === "") return "Not found";
   const n = Number(value);
-  if (!Number.isNaN(n) && n < 0) return `-₹${Math.abs(n)}`;
-  return `₹${value}`;
+  if (Number.isNaN(n)) return `₹${value}`;
+  const formatted = INR_FMT.format(Math.abs(n));
+  return n < 0 ? `-₹${formatted}` : `₹${formatted}`;
 }
 
 function formatPrinted(value) {
@@ -988,9 +1005,11 @@ function updateStubAndMath(bill, daysLeft, math, summary, segs) {
   const pill = $("stub-countdown");
   if (countdown) {
     pill.textContent = countdown;
+    pill.classList.toggle("is-urgent", daysLeft != null && daysLeft <= 2);
     pill.hidden = false;
   } else {
     pill.textContent = "";
+    pill.classList.remove("is-urgent");
     pill.hidden = true;
   }
 
@@ -1018,7 +1037,7 @@ function updateStubAndMath(bill, daysLeft, math, summary, segs) {
   if (math?.status === "mismatch") {
     const gap = math.difference != null ? Math.abs(Number(math.difference)) : 0;
     stubMeta.mathNotice.textContent = gap
-      ? `These lines don’t add up to the total (₹${gap} difference).`
+      ? `These lines don’t add up to the total (${formatAmount(gap)} difference).`
       : "These lines don’t add up to the total.";
     stubMeta.mathNotice.hidden = false;
   } else {
@@ -1150,7 +1169,7 @@ function describeChange(label, row, unit) {
   let text = `${label}: ${fmt(row.previous)} → ${fmt(row.current)}`;
   if (row.change != null) {
     const n = Number(row.change);
-    const size = unit ? `${Math.abs(n)} ${unit}` : `₹${Math.abs(n)}`;
+    const size = unit ? `${Math.abs(n)} ${unit}` : formatAmount(Math.abs(n));
     const pct = row.percent != null ? `, ${Math.abs(Number(row.percent))}%` : "";
     text += n === 0 ? " (no change)" : ` (${n > 0 ? "up" : "down"} ${size}${pct})`;
   }

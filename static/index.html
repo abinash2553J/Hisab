@@ -3,49 +3,59 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Hisab</title>
+  <title>Hisab — Bill Reader &amp; Spoken Guide</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wght@400;600;700&family=Anek+Latin:wght@400;600;700&family=Anek+Odia:wght@400;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wght@400;500;600;700&family=Anek+Latin:wght@400;500;600;700&family=Anek+Odia:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/design-tokens.css">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <div class="page">
     <header class="masthead">
       <div class="brand">
+        <p class="brand-seal" aria-hidden="true">हिसाब · ହିସାବ · HOUSEHOLD LEDGER</p>
         <h1>Hisab</h1>
-        <p class="tagline">See what you owe and hear your bill explained.</p>
+        <p class="tagline">Photograph an electricity bill to see what to pay, by when, and hear it explained aloud.</p>
       </div>
-      <div class="upload-bar">
-        <label class="lang-field" for="lang">
-          <span class="field-label">Language</span>
-          <select id="lang">
-            <option value="od-IN">ଓଡ଼ିଆ (Odia)</option>
-            <option value="hi-IN">हिन्दी (Hindi)</option>
-            <option value="en-IN">English</option>
-          </select>
-        </label>
-        <input id="file" type="file" accept="image/*" hidden>
-        <button type="button" id="upload-btn" class="btn-primary">Scan a bill</button>
+
+      <div class="upload-card">
+        <div class="upload-bar">
+          <label class="lang-field" for="lang">
+            <span class="field-label">Spoken language</span>
+            <select id="lang">
+              <option value="od-IN">ଓଡ଼ିଆ (Odia)</option>
+              <option value="hi-IN">हिन्दी (Hindi)</option>
+              <option value="en-IN">English</option>
+            </select>
+          </label>
+          <input id="file" type="file" accept="image/*" hidden>
+          <button type="button" id="upload-btn" class="btn-primary btn-upload">Scan a bill</button>
+        </div>
+        <p class="privacy-note">Your bill photo is sent to Sarvam AI to read and explain it.</p>
+        <p id="status" class="status" role="status" aria-live="polite"></p>
       </div>
-      <p class="privacy-note">Your bill photo is sent to Sarvam AI to read and explain it.</p>
-      <p id="status" class="status" role="status" aria-live="polite"></p>
     </header>
 
     <main id="bill-view" hidden>
       <section id="bill-stub" class="stub" aria-label="Bill summary">
+        <div class="stub-ledger-rule" aria-hidden="true"></div>
         <div class="stub-top">
           <p id="stub-provider" class="stub-provider"></p>
-          <p class="stub-kicker">Amount due</p>
-          <p id="stub-amount" class="stub-amount"></p>
+          <div class="stub-hero-grid">
+            <div class="stub-amount-group">
+              <p class="stub-kicker">Amount due</p>
+              <p id="stub-amount" class="stub-amount"></p>
+            </div>
+            <div class="stub-due-block">
+              <span class="stub-kicker">Pay by</span>
+              <strong id="stub-due" class="stub-due"></strong>
+              <span id="stub-countdown" class="countdown-pill" hidden></span>
+            </div>
+          </div>
         </div>
         <div class="stub-tear" aria-hidden="true"></div>
         <div class="stub-bottom">
-          <div class="stub-due-block">
-            <span class="stub-meta-label">Due date</span>
-            <strong id="stub-due" class="stub-due"></strong>
-            <span id="stub-countdown" class="countdown-pill" hidden></span>
-          </div>
           <div id="stub-late-block" class="stub-late-block" hidden>
             <span class="stub-meta-label">If paid late</span>
             <strong id="stub-late" class="stub-late"></strong>
@@ -58,16 +68,20 @@
       <section id="charges-section" class="charges-layout" aria-label="Charges and original bill">
         <div class="charges-col">
           <div class="section-head">
+            <p class="eyebrow">Line items</p>
             <h2>Charges</h2>
-            <p class="hint">Select a charge to highlight it on the bill.</p>
+            <p class="hint">Tap any line to inspect where it was printed on your bill.</p>
           </div>
           <div id="charges-list" class="charges-list"></div>
         </div>
 
         <aside class="bill-pane" aria-label="Original bill">
-          <div class="section-head">
-            <h2>Original bill</h2>
-            <p id="bill-caption" class="hint"></p>
+          <div class="section-head bill-pane-head">
+            <div>
+              <p class="eyebrow">Evidence lens</p>
+              <h2>Original bill</h2>
+              <p id="bill-caption" class="hint"></p>
+            </div>
           </div>
           <div class="bill-frame">
             <img id="bill-img" alt="Scanned bill">
@@ -79,8 +93,8 @@
       <section id="voice-lab" class="voice-lab" aria-label="Voice comparison" hidden>
         <details id="lab-details" class="lab-details">
           <summary id="lab-summary" class="lab-summary">
-            <span class="lab-summary-title">Voice Lab: compare two voices</span>
-            <span class="lab-summary-sub">Blind test — model names appear after you vote</span>
+            <span class="lab-summary-title">Voice Lab: compare two AI voices</span>
+            <span class="lab-summary-sub">Blind listening test — model names appear after you vote</span>
           </summary>
 
           <div class="lab-body">
@@ -153,9 +167,23 @@
           </div>
         </details>
       </section>
-      <section id="tools-section" class="tools-section" aria-label="Scan tools">
+
+      <section id="tools-section" class="tools-section" aria-label="Extras and privacy">
+        <div class="section-head extras-head">
+          <p class="eyebrow">More tools</p>
+          <h2>Glossary, comparison &amp; sharing</h2>
+        </div>
+
+        <div class="tool-block" id="compare-block" hidden>
+          <h3>Compare with your last scan</h3>
+          <p class="hint">See what changed in total, units and individual lines since the previous bill you scanned.</p>
+          <button type="button" id="compare-btn" class="btn-secondary">Compare bills</button>
+          <p id="compare-status" class="lab-status" role="status" aria-live="polite"></p>
+          <div id="compare-result" class="compare-result"></div>
+        </div>
+
         <div class="tool-block" id="share-block">
-          <h2>Share and remind</h2>
+          <h3>Share &amp; due-date reminder</h3>
           <p class="hint">The card shows only the amount, due date and units. No name, provider or bill photo.</p>
           <p id="share-empty" class="hint" hidden>Nothing to share yet: the amount and due date were not found.</p>
           <div class="tool-actions">
@@ -167,16 +195,11 @@
             <a id="share-download" class="btn-primary" download="hisab-bill.png">Download image</a>
           </div>
         </div>
-        <div class="tool-block" id="compare-block" hidden>
-          <h2>Compare with your last scan</h2>
-          <button type="button" id="compare-btn" class="btn-secondary">Compare</button>
-          <p id="compare-status" class="lab-status" role="status" aria-live="polite"></p>
-          <div id="compare-result" class="compare-result"></div>
-        </div>
+
         <div class="tool-block">
-          <h2>Privacy</h2>
-          <button type="button" id="delete-scan-btn" class="btn-secondary">Delete this scan</button>
+          <h3>Privacy</h3>
           <p class="hint">Removes this app's copy of the bill and its audio. It does not delete the copy Sarvam processed.</p>
+          <button type="button" id="delete-scan-btn" class="btn-secondary">Delete this scan</button>
         </div>
       </section>
     </main>
@@ -184,12 +207,13 @@
 
   <dialog id="source-dialog" class="source-dialog" aria-labelledby="dialog-label">
     <div class="dialog-sheet">
+      <div class="dialog-grabber" aria-hidden="true"></div>
       <div class="dialog-head">
         <div class="dialog-title-group">
           <span id="dialog-label" class="dialog-label"></span>
           <strong id="dialog-amount" class="dialog-amount"></strong>
         </div>
-        <button type="button" id="dialog-close" class="btn-secondary">Close</button>
+        <button type="button" id="dialog-close" class="btn-secondary btn-small">Close</button>
       </div>
       <p id="dialog-note" class="hint" hidden></p>
       <div class="dialog-body">

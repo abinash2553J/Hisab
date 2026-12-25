@@ -1,0 +1,83 @@
+/* Design tokens synthesized from getdesign.md "oura" + Indian Bahi-Khata palette (see DESIGN.md). */
+:root {
+  /* Surfaces */
+  --color-canvas: #f7f1e8;
+  --color-canvas-warm: #efe7da;
+  --color-surface: #ffffff;
+  --color-surface-grey: #ececec;
+  --color-hairline: #e1dcd3;
+  --color-silver: #cccac7;
+
+  /* Ink & Warm Neutrals (Oura) */
+  --color-ink: #1c1b1a;
+  --color-stone: #4a4741;
+  --color-on-stone: #ffffff;
+  --color-ash: #66635e;
+  --color-mute: #94908a;
+
+  /* Indian Bahi-Khata Primary & Earth Accents */
+  --color-primary: #a6341b;
+  --color-primary-hover: #8e2b15;
+  --color-primary-soft: #f9ebe6;
+  --color-on-primary: #ffffff;
+
+  --color-clay: #6b443d;
+  --color-espresso: #39221e;
+
+  /* Haldi / Turmeric Warning Ramp */
+  --color-gold: #af751b;
+  --color-ochre: #bc924c;
+  --color-gold-tint: #f8efd9;
+  --color-gold-deep: #5e4406;
+
+  /* Neem / Sage Positive & Verified Ramp */
+  --color-forest: #224228;
+  --color-olive: #5c6f5d;
+  --color-sage-tint: #e8efe4;
+
+  --color-error: #b82c19;
+  --color-error-tint: #fbeae7;
+
+  /* Typography (Newsreader substitutes Editorial New; Anek covers Latin, Odia & Devanagari) */
+  --font-display: "Newsreader", "Anek Odia", "Anek Devanagari", Georgia, serif;
+  --font-sans: "Anek Latin", "Anek Odia", "Anek Devanagari", system-ui, sans-serif;
+
+  --text-hero-amount: clamp(2.45rem, 9.5vw, 3.6rem);
+  --text-heading-1: clamp(1.85rem, 5vw, 2.35rem);
+  --text-heading-2: 1.4rem;
+  --text-title: 1.15rem;
+  --text-body: 1.0625rem;
+  --text-body-sm: 0.95rem;
+  --text-button: 1rem;
+  --text-ui: 0.875rem;
+  --text-caption: 0.8125rem;
+  --text-eyebrow: 0.75rem;
+  --tracking-eyebrow: 0.08em;
+
+  /* Oura Radius Scale */
+  --radius-none: 0px;
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 24px;
+  --radius-xl: 40px;
+  --radius-full: 9999px;
+
+  /* Oura 8px Spacing Scale */
+  --spacing-xxs: 4px;
+  --spacing-xs: 8px;
+  --spacing-sm: 12px;
+  --spacing-md: 16px;
+  --spacing-lg: 24px;
+  --spacing-xl: 32px;
+  --spacing-2xl: 44px;
+
+  /* Soft Warm Elevation (Oura Level 1–3) */
+  --shadow-card: 0 8px 24px -10px rgba(28, 27, 26, 0.08), 0 1px 2px rgba(28, 27, 26, 0.04);
+  --shadow-float: 0 18px 40px -14px rgba(28, 27, 26, 0.14);
+
+  /* Emil Kowalski Custom Easing Curves */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}

@@ -1,6 +1,7 @@
 // Share card and calendar reminder. Uses only amount, due date and units.
 window.HisabShare = (() => {
-  const FONT = '"Anek Latin", "Anek Odia", "Anek Devanagari", system-ui, sans-serif';
+  const SERIF = '"Newsreader", "Anek Odia", "Anek Devanagari", Georgia, serif';
+  const SANS = '"Anek Latin", "Anek Odia", "Anek Devanagari", system-ui, sans-serif';
   const pad = (n) => String(n).padStart(2, "0");
 
   function drawCard(canvas, { amount, due, units }) {
@@ -8,49 +9,56 @@ window.HisabShare = (() => {
     canvas.height = 675;
     const ctx = canvas.getContext("2d");
 
-    ctx.fillStyle = "#F6F1E7";
+    // Khadi cream canvas + elevated white Bahi slip + warm lower band
+    ctx.fillStyle = "#f7f1e8";
     ctx.fillRect(0, 0, 1200, 675);
-    ctx.fillStyle = "#FFFDF9";
+    ctx.fillStyle = "#ffffff";
     ctx.fillRect(60, 60, 1080, 555);
-    ctx.fillStyle = "#EFE8D8";
-    ctx.fillRect(60, 360, 1080, 255);
+    ctx.fillStyle = "#efe7da";
+    ctx.fillRect(60, 365, 1080, 250);
 
-    ctx.strokeStyle = "#CFC5B2";
-    ctx.lineWidth = 3;
+    // Bahi-khata double stitched top ledger rule in Geru clay
+    ctx.fillStyle = "#6b443d";
+    ctx.fillRect(60, 60, 1080, 6);
+    ctx.fillRect(60, 70, 1080, 1.5);
+
+    ctx.strokeStyle = "#e1dcd3";
+    ctx.lineWidth = 2;
     ctx.strokeRect(60, 60, 1080, 555);
-    ctx.setLineDash([16, 12]);
+    ctx.strokeStyle = "#cccac7";
+    ctx.setLineDash([14, 10]);
     ctx.beginPath();
-    ctx.moveTo(60, 360);
-    ctx.lineTo(1140, 360);
+    ctx.moveTo(80, 365);
+    ctx.lineTo(1120, 365);
     ctx.stroke();
     ctx.setLineDash([]);
 
-    ctx.fillStyle = "#575E66";
-    ctx.font = `600 34px ${FONT}`;
-    ctx.fillText("AMOUNT DUE", 110, 150);
-    ctx.fillStyle = "#1F2328";
-    ctx.font = `700 130px ${FONT}`;
-    ctx.fillText(amount, 110, 290, 980);
+    ctx.fillStyle = "#4a4741";
+    ctx.font = `700 26px ${SANS}`;
+    ctx.fillText("AMOUNT DUE", 110, 148);
+    ctx.fillStyle = "#1c1b1a";
+    ctx.font = `400 134px ${SERIF}`;
+    ctx.fillText(amount, 110, 292, 980);
 
-    ctx.fillStyle = "#575E66";
-    ctx.font = `400 32px ${FONT}`;
+    ctx.fillStyle = "#4a4741";
+    ctx.font = `600 28px ${SANS}`;
     ctx.fillText("Due date", 110, 430);
-    ctx.fillStyle = "#1F2328";
-    ctx.font = `700 56px ${FONT}`;
-    ctx.fillText(due, 110, 500, units ? 560 : 980);
+    ctx.fillStyle = "#1c1b1a";
+    ctx.font = `400 54px ${SERIF}`;
+    ctx.fillText(due, 110, 498, units ? 560 : 980);
 
     if (units) {
-      ctx.fillStyle = "#575E66";
-      ctx.font = `400 32px ${FONT}`;
+      ctx.fillStyle = "#4a4741";
+      ctx.font = `600 28px ${SANS}`;
       ctx.fillText("Units", 760, 430);
-      ctx.fillStyle = "#1F2328";
-      ctx.font = `700 56px ${FONT}`;
-      ctx.fillText(units, 760, 500, 330);
+      ctx.fillStyle = "#1c1b1a";
+      ctx.font = `600 50px ${SANS}`;
+      ctx.fillText(units, 760, 498, 330);
     }
 
-    ctx.fillStyle = "#A84612";
-    ctx.font = `600 30px ${FONT}`;
-    ctx.fillText("Hisab", 110, 575);
+    ctx.fillStyle = "#a6341b";
+    ctx.font = `500 30px ${SERIF}`;
+    ctx.fillText("Hisab", 110, 578);
   }
 
   // Same India-time "today" the server uses for days_left.
