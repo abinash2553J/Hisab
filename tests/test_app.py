@@ -204,3 +204,29 @@ def test_script_saved_only_with_consent(client):
     assert totals[other_key]["votes"] == 2
     assert totals[other_key]["preferred"] == 0
     assert set(totals[winner_key]) == {"votes", "preferred", "amount", "date", "names"}
+
+
+def test_duplicate_vote_is_409(client):
+    scan = client.post(
+        "/api/scan",
+        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        data={"lang": "od-IN"},
+    ).json()
+    payload = {
+        "scan_id": scan["scan_id"],
+        "winner": "A",
+        "caught": {
+            "A": {"amount": True, "date": True, "names": True},
+            "B": {"amount": False, "date": True, "names": False},
+        },
+        "comment": "",
+        "share_script": False,
+    }
+
+    first = client.post("/api/feedback", json=payload)
+    assert first.status_code == 200
+
+    second = client.post("/api/feedback", json=payload)
+    assert second.status_code == 409
+    assert second.json()["detail"] == "You've already voted on this bill."
+    assert len(main.LOG.read_text(encoding="utf-8").splitlines()) == 1

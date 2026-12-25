@@ -255,6 +255,8 @@ class Feedback(BaseModel):
 @app.post("/api/feedback")
 def feedback(v: Feedback):
     scan = get_scan(v.scan_id)
+    if scan.get("voted"):
+        raise HTTPException(409, "You've already voted on this bill.")
     if "B" not in scan["models"]:
         raise HTTPException(404, "Voice comparison is disabled.")
     entry = {
@@ -268,6 +270,7 @@ def feedback(v: Feedback):
         entry["script"] = scan["summary"]
     with LOG.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    scan["voted"] = True
     return {"models": scan["models"]}
 
 
