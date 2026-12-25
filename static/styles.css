@@ -1,0 +1,422 @@
+:root {
+  --paper: #F6F1E7;
+  --surface: #FFFDF9;
+  --surface-tint: #EFE8D8;
+  --ink: #1F2328;
+  --muted: #575E66;
+  --line: #CFC5B2;
+  --accent: #A84612;
+  --accent-soft: #FBE9DC;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 17px/1.5 "Anek Latin", "Anek Odia", "Anek Devanagari", system-ui, sans-serif;
+}
+
+button,
+select,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.page {
+  max-width: 62rem;
+  margin: 0 auto;
+  padding: 1.25rem 1rem 3rem;
+}
+
+.masthead {
+  max-width: 36rem;
+  margin-bottom: 1.25rem;
+}
+
+.brand h1 {
+  margin: 0;
+  font-size: 2rem;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+
+.tagline {
+  margin: 0.2rem 0 0.9rem;
+  color: var(--muted);
+}
+
+.upload-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.65rem;
+}
+
+.lang-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  flex: 1 1 9.5rem;
+  min-width: 0;
+}
+
+.field-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+select {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.45rem 0.65rem;
+  border: 1.5px solid var(--ink);
+  border-radius: 0.45rem;
+  background: var(--surface);
+}
+
+.btn-primary,
+.btn-secondary {
+  min-height: 2.75rem;
+  padding: 0.55rem 1.1rem;
+  border-radius: 0.45rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-primary {
+  flex: 1 1 10.5rem;
+  border: 1.5px solid var(--accent);
+  background: var(--accent);
+  color: var(--surface);
+}
+
+.btn-primary:hover {
+  filter: brightness(0.93);
+}
+
+.btn-secondary {
+  border: 1.5px solid var(--ink);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.status {
+  margin: 0.65rem 0 0;
+  min-height: 1.4rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.status:empty {
+  display: none;
+}
+
+/* Tear-off bill stub */
+.stub {
+  max-width: 36rem;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  border-radius: 0.65rem;
+  box-shadow: 0 3px 0 rgba(31, 35, 40, 0.07);
+  margin-bottom: 1.5rem;
+}
+
+.stub-top {
+  padding: 1.15rem 1.25rem 1rem;
+}
+
+.stub-provider {
+  margin: 0 0 0.35rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.stub-kicker {
+  margin: 0;
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.stub-amount {
+  margin: 0.1rem 0 0;
+  font-size: clamp(2.1rem, 8vw, 3rem);
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.stub-tear {
+  position: relative;
+  height: 1.1rem;
+  display: flex;
+  align-items: center;
+}
+
+.stub-tear::before {
+  content: "";
+  width: 100%;
+  margin: 0 0.55rem;
+  border-top: 2px dashed var(--line);
+}
+
+.stub-tear::after {
+  content: "";
+  position: absolute;
+  inset: 0 -2px;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 0 50%, var(--paper) 0.4rem, var(--line) 0.4rem 0.49rem, transparent 0.51rem),
+    radial-gradient(circle at 100% 50%, var(--paper) 0.4rem, var(--line) 0.4rem 0.49rem, transparent 0.51rem);
+}
+
+.stub-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.85rem 1.25rem;
+  padding: 0.85rem 1.25rem 1.15rem;
+  background: var(--surface-tint);
+  border-radius: 0 0 0.55rem 0.55rem;
+}
+
+.stub-due-block,
+.stub-late-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.stub-meta-label {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.stub-due,
+.stub-late {
+  font-size: 1.1rem;
+  overflow-wrap: anywhere;
+}
+
+.countdown-pill {
+  display: inline-block;
+  margin-top: 0.2rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+
+/* Charges + Original Bill */
+.charges-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.hint {
+  margin: 0.15rem 0 0.75rem;
+  font-size: 0.92rem;
+  color: var(--muted);
+}
+
+.charges-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1.5px solid var(--line);
+}
+
+.charge-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.8rem 0.65rem;
+  border: 0;
+  border-bottom: 1px dashed var(--line);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.charge-row:hover {
+  background: rgba(31, 35, 40, 0.04);
+}
+
+.charge-row.is-active {
+  background: var(--surface);
+  box-shadow: inset 3px 0 0 var(--ink);
+}
+
+.charge-row.is-extra {
+  background: var(--accent-soft);
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+
+.charge-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.charge-name {
+  overflow-wrap: anywhere;
+}
+
+.charge-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.badge-extra,
+.badge-unsure {
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 0.08rem 0.45rem;
+  border-radius: 0.25rem;
+}
+
+.badge-extra {
+  background: var(--accent);
+  color: var(--surface);
+}
+
+.badge-unsure {
+  border: 1px solid var(--ink);
+  color: var(--ink);
+}
+
+.charge-amount {
+  flex-shrink: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.empty-note {
+  margin: 0.85rem 0;
+  color: var(--muted);
+}
+
+.bill-frame {
+  position: relative;
+  border: 1.5px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.bill-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.highlight-box {
+  position: absolute;
+  border: 3px solid var(--accent);
+  background: rgba(168, 70, 18, 0.14);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+@media (min-width: 800px) {
+  .charges-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .bill-pane {
+    position: sticky;
+    top: 1rem;
+  }
+}
+
+/* Mobile bottom-sheet dialog */
+.source-dialog {
+  margin: auto 0 0 0;
+  padding: 0;
+  width: 100%;
+  max-width: 100%;
+  max-height: 86vh;
+  border: 0;
+  border-top: 2px solid var(--ink);
+  border-radius: 0.9rem 0.9rem 0 0;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.source-dialog::backdrop {
+  background: rgba(31, 35, 40, 0.5);
+}
+
+.dialog-sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: 86vh;
+  padding: 0.9rem 1rem 1.2rem;
+}
+
+.dialog-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  margin-bottom: 0.65rem;
+}
+
+.dialog-title-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dialog-label {
+  font-size: 0.95rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.dialog-amount {
+  font-size: 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.dialog-body {
+  overflow-y: auto;
+}

@@ -1,170 +1,103 @@
 <!doctype html>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fine Print</title>
-<style>
-    body {
-        font: 17px/1.5 system-ui, sans-serif;
-        max-width: 34rem;
-        margin: auto;
-        padding: 1rem;
-        background: #fff;
-        color: #14233b
-    }
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hisab</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wght@400;600;700&family=Anek+Latin:wght@400;600;700&family=Anek+Odia:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="page">
+    <header class="masthead">
+      <div class="brand">
+        <h1>Hisab</h1>
+        <p class="tagline">See what you owe and hear your bill explained.</p>
+      </div>
+      <div class="upload-bar">
+        <label class="lang-field" for="lang">
+          <span class="field-label">Language</span>
+          <select id="lang">
+            <option value="od-IN">ଓଡ଼ିଆ (Odia)</option>
+            <option value="hi-IN">हिन्दी (Hindi)</option>
+            <option value="en-IN">English</option>
+          </select>
+        </label>
+        <input id="file" type="file" accept="image/*" hidden>
+        <button type="button" id="upload-btn" class="btn-primary">Scan a bill</button>
+      </div>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </header>
 
-    h1 {
-        font: 2rem Georgia, serif;
-        margin: 0 0 .5rem
-    }
+    <main id="bill-view" hidden>
+      <section id="bill-stub" class="stub" aria-label="Bill summary">
+        <div class="stub-top">
+          <p id="stub-provider" class="stub-provider"></p>
+          <p class="stub-kicker">Amount due</p>
+          <p id="stub-amount" class="stub-amount"></p>
+        </div>
+        <div class="stub-tear" aria-hidden="true"></div>
+        <div class="stub-bottom">
+          <div class="stub-due-block">
+            <span class="stub-meta-label">Due date</span>
+            <strong id="stub-due" class="stub-due"></strong>
+            <span id="stub-countdown" class="countdown-pill" hidden></span>
+          </div>
+          <div id="stub-late-block" class="stub-late-block" hidden>
+            <span class="stub-meta-label">If paid late</span>
+            <strong id="stub-late" class="stub-late"></strong>
+          </div>
+        </div>
+      </section>
 
-    select,
-    input,
-    button {
-        font: inherit;
-        margin: .25rem 0;
-        max-width: 100%
-    }
+      <section id="audio-section" class="audio-section" aria-label="Spoken summary" hidden></section>
 
-    .row {
-        display: flex;
-        justify-content: space-between;
-        gap: 1rem;
-        width: 100%;
-        padding: .7rem 0;
-        border: 0;
-        border-bottom: 1px dashed #9aa7bd;
-        background: none;
-        color: inherit;
-        text-align: left
-    }
+      <section id="charges-section" class="charges-layout" aria-label="Charges and original bill">
+        <div class="charges-col">
+          <div class="section-head">
+            <h2>Charges</h2>
+            <p class="hint">Select a charge to highlight it on the bill.</p>
+          </div>
+          <div id="charges-list" class="charges-list"></div>
+        </div>
 
-    .extra {
-        background: #fff1a8
-    }
+        <aside class="bill-pane" aria-label="Original bill">
+          <div class="section-head">
+            <h2>Original bill</h2>
+            <p id="bill-caption" class="hint"></p>
+          </div>
+          <div class="bill-frame">
+            <img id="bill-img" alt="Scanned bill">
+            <div id="bill-box" class="highlight-box" hidden></div>
+          </div>
+        </aside>
+      </section>
 
-    #wrap {
-        position: relative
-    }
+      <section id="voice-lab" class="voice-lab" aria-label="Voice comparison" hidden></section>
+    </main>
+  </div>
 
-    #wrap img {
-        width: 100%;
-        display: block
-    }
+  <dialog id="source-dialog" class="source-dialog" aria-labelledby="dialog-label">
+    <div class="dialog-sheet">
+      <div class="dialog-head">
+        <div class="dialog-title-group">
+          <span id="dialog-label" class="dialog-label"></span>
+          <strong id="dialog-amount" class="dialog-amount"></strong>
+        </div>
+        <button type="button" id="dialog-close" class="btn-secondary">Close</button>
+      </div>
+      <p id="dialog-note" class="hint" hidden></p>
+      <div class="dialog-body">
+        <div class="bill-frame">
+          <img id="dialog-img" alt="Scanned bill">
+          <div id="dialog-box" class="highlight-box" hidden></div>
+        </div>
+      </div>
+    </div>
+  </dialog>
 
-    #box {
-        position: absolute;
-        border: 3px solid #d6204b;
-        display: none
-    }
-
-    audio {
-        width: 100%
-    }
-</style>
-<h1>Fine Print</h1>
-<p>Take a photo of a bill and hear what you owe.</p>
-<select id="lang">
-    <option value="od-IN">ଓଡ଼ିଆ</option>
-    <option value="hi-IN">हिन्दी</option>
-    <option value="en-IN">English</option>
-</select>
-<input id="file" type="file" accept="image/*">
-<p id="status" role="status"></p>
-<p><small>Voices are AI-generated. <a href="/api/results">Test results</a></small></p>
-<div id="clips"></div>
-<p id="summary"></p>
-<div id="rows"></div>
-<div id="wrap"><img id="img" alt="">
-    <div id="box"></div>
-</div>
-<script>
-    const $ = id => document.getElementById(id);
-
-    function show(note) {
-        const s = note?.sources?.[0], b = s?.bbox_norm || s?.region_norm;
-        if (!b) { $("box").style.display = "none"; return; }
-        Object.assign($("box").style, {
-            display: "block",
-            left: b[0] * 100 + "%", top: b[1] * 100 + "%",
-            width: (b[2] - b[0]) * 100 + "%", height: (b[3] - b[1]) * 100 + "%"
-        });
-        $("box").scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-
-    function row(label, value, note, extra) {
-        const el = document.createElement("button");
-        el.className = "row" + (extra ? " extra" : "");
-        const left = document.createElement("span"), right = document.createElement("strong");
-        const unsure = value != null && note?.confidence < 0.7;
-        left.textContent = label + (unsure ? " (check on bill)" : "");
-        right.textContent = value ?? "Not found";
-        el.append(left, right);
-        el.onclick = () => show(note);
-        $("rows").append(el);
-    }
-
-    function showClips(list, lang) {
-        list.forEach((clip, i) => {
-            const box = document.createElement("fieldset");
-            box.innerHTML = `<legend>Voice ${"AB"[i]}</legend>
-      <audio controls></audio>
-      <p>Tick what you caught clearly:</p>
-      <label><input type="checkbox" name="amount"> Amount</label>
-      <label><input type="checkbox" name="date"> Due date</label>
-      <label><input type="checkbox" name="names"> Charge names</label>
-      <button>Save answer</button>`;
-            box.querySelector("audio").src = "data:audio/wav;base64," + clip.audio;
-            const button = box.querySelector("button");
-            button.onclick = async () => {
-                const vote = { model: clip.model, lang };
-                box.querySelectorAll("input").forEach(c => vote[c.name] = c.checked);
-                const res = await fetch("/api/feedback", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(vote)
-                });
-                button.textContent = res.ok ? "Saved: " + clip.model : "Try again";
-                button.disabled = res.ok;
-            };
-            $("clips").append(box);
-        });
-    }
-
-    $("file").onchange = async () => {
-        const f = $("file").files[0];
-        if (!f) return;
-        $("status").textContent = "Reading your bill. This can take a minute.";
-        $("rows").textContent = $("summary").textContent = "";
-        $("box").style.display = "none";
-        $("clips").textContent = "";
-        try {
-            // Redraw so rotation matches what Sarvam sees, and shrink large photos
-            const bmp = await createImageBitmap(f, { imageOrientation: "from-image" });
-            const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
-            const c = document.createElement("canvas");
-            c.width = bmp.width * k; c.height = bmp.height * k;
-            c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
-            const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.9));
-            $("img").src = URL.createObjectURL(blob);
-
-            const form = new FormData();
-            form.append("file", blob, "bill.jpg");
-            const lang = $("lang").value; form.append("lang", lang);
-            const res = await fetch("/api/scan", { method: "POST", body: form });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.detail);
-
-            const { bill, notes } = data;
-            row("Pay by", bill.due_date, notes.due_date);
-            row("Total (₹)", bill.total_amount, notes.total_amount);
-            row("Late fee (₹)", bill.late_fee, notes.late_fee);
-            (bill.charges || []).forEach((ch, i) => row(ch.description, ch.amount,
-                notes.charges?.[i]?.amount, ch.kind?.toLowerCase() === "extra"));
-            $("summary").textContent = data.summary;
-            showClips(data.clips, lang);
-            $("status").textContent = "Yellow rows are worth checking.";
-        } catch (e) {
-            $("status").textContent = e.message || "Something went wrong. Try again.";
-        }
-    };
-</script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
