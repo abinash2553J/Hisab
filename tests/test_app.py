@@ -12,13 +12,20 @@ import main
 from billing import days_left
 
 SAMPLE_BILL = {
-    "provider": "TPCODL",
+    "provider": "Sunbeam Power Company",
+    "bill_date": "20 December 2026",
+    "billing_period": "November 2026",
     "due_date": "10 January 2027",
+    "units_kwh": 186,
     "total_amount": 1234,
     "late_fee": 50,
     "charges": [
-        {"description": "Energy charge", "amount": 1100, "kind": "usage"},
-        {"description": "Meter rent", "amount": 134, "kind": "extra"},
+        {"description": "Fixed charge", "amount": 80, "kind": "basic"},
+        {"description": "Energy charge (186 units)", "amount": 837, "kind": "usage"},
+        {"description": "Electricity duty", "amount": 37, "kind": "tax"},
+        {"description": "Meter rent", "amount": 40, "kind": "extra"},
+        {"description": "Previous arrears", "amount": 215, "kind": "extra"},
+        {"description": "Late payment surcharge (last bill)", "amount": 25, "kind": "extra"},
     ],
 }
 
@@ -230,3 +237,41 @@ def test_duplicate_vote_is_409(client):
     assert second.status_code == 409
     assert second.json()["detail"] == "You've already voted on this bill."
     assert len(main.LOG.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_missing_units_stays_null(client, monkeypatch):
+    props = main.SCHEMA["properties"]
+    assert {"bill_date", "billing_period", "units_kwh"} <= set(props)
+    charge_props = props["charges"]["items"]["properties"]
+    assert "credit" in charge_props["kind"]["description"]
+    assert "negative" in charge_props["amount"]["description"]
+
+    sample_res = client.post(
+        "/api/scan",
+        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        data={"lang": "en-IN"},
+    )
+    assert sample_res.status_code == 200
+    sample_bill = sample_res.json()["bill"]
+    assert sample_bill["units_kwh"] == 186
+    assert sample_bill["bill_date"] == "20 December 2026"
+    assert sample_bill["billing_period"] == "November 2026"
+
+    monkeypatch.setattr(
+        main,
+        "extract",
+        lambda name, data, mime: SimpleNamespace(
+            result={"provider": "Phone Co", "total_amount": 499, "due_date": "10 January 2027"},
+            annotations={},
+        ),
+    )
+    missing_res = client.post(
+        "/api/scan",
+        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        data={"lang": "en-IN"},
+    )
+    assert missing_res.status_code == 200
+    missing_bill = missing_res.json()["bill"]
+    assert missing_bill["units_kwh"] is None
+    assert missing_bill["billing_period"] is None
+    assert missing_bill["bill_date"] is None

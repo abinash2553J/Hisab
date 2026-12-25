@@ -147,6 +147,30 @@ audioUi.player.addEventListener("ended", () => {
   audioUi.player.currentTime = 0;
   audioUi.playBtn.textContent = "▶ Play explanation";
 });
+audioUi.retryBtn.addEventListener("click", () => requestMainAudio());
+
+const stubMeta = (() => {
+  function makeBlock(idPrefix, labelText) {
+    const wrap = document.createElement("div");
+    wrap.id = `${idPrefix}-block`;
+    wrap.className = "stub-late-block";
+    wrap.hidden = true;
+    const label = document.createElement("span");
+    label.className = "stub-meta-label";
+    label.textContent = labelText;
+    const val = document.createElement("strong");
+    val.id = idPrefix;
+    val.className = "stub-late";
+    wrap.append(label, val);
+    return { wrap, val };
+  }
+  const period = makeBlock("stub-period", "Billing period");
+  const units = makeBlock("stub-units", "Units");
+  const bottom = $("stub-late-block")?.parentElement;
+  if (bottom) bottom.append(period.wrap, units.wrap);
+  return { period, units };
+})();
+
 function stopAllAudio(except = null) {
   for (const el of [audioUi.player, $("lab-audio-a"), $("lab-audio-b")]) {
     if (el && el !== except && !el.paused) el.pause();
@@ -310,7 +334,10 @@ $("lab-form").addEventListener("submit", async (e) => {
 });
 
 function formatAmount(value) {
-  return value == null || value === "" ? "Not found" : `₹${value}`;
+  if (value == null || value === "") return "Not found";
+  const n = Number(value);
+  if (!Number.isNaN(n) && n < 0) return `-₹${Math.abs(n)}`;
+  return `₹${value}`;
 }
 
 function formatPrinted(value) {
@@ -416,6 +443,14 @@ function renderBill(data) {
     $("stub-late").textContent = "";
     lateBlock.hidden = true;
   }
+
+  const hasPeriod = bill.billing_period != null && String(bill.billing_period).trim() !== "";
+  stubMeta.period.val.textContent = hasPeriod ? String(bill.billing_period).trim() : "";
+  stubMeta.period.wrap.hidden = !hasPeriod;
+
+  const hasUnits = bill.units_kwh != null && bill.units_kwh !== "";
+  stubMeta.units.val.textContent = hasUnits ? `${bill.units_kwh} kWh` : "";
+  stubMeta.units.wrap.hidden = !hasUnits;
 
   const list = $("charges-list");
   list.textContent = "";

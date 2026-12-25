@@ -50,7 +50,10 @@ SCHEMA = {
     "type": "object",
     "properties": {
         "provider": text_field("Company that issued the bill"),
+        "bill_date": text_field("Date the bill was issued, like 20 December 2026"),
+        "billing_period": text_field("Billing cycle or month covered, like November 2026"),
         "due_date": text_field("Last date to pay, like 15 January 2027"),
+        "units_kwh": num_field("Electricity units consumed in kWh, if printed"),
         "total_amount": num_field("Total amount payable by the due date, in INR"),
         "late_fee": num_field("Late payment charge printed on the bill, in INR"),
         "charges": {
@@ -60,10 +63,13 @@ SCHEMA = {
                 "type": "object",
                 "properties": {
                     "description": text_field("Charge name as printed"),
-                    "amount": num_field("Amount in INR"),
+                    "amount": num_field(
+                        "Amount in INR; negative for credits, rebates or discounts"
+                    ),
                     "kind": text_field(
-                        "One word: basic, usage, tax or extra. "
-                        "extra means add-ons, penalties, arrears or other fees"
+                        "One word: basic, usage, tax, extra or credit. "
+                        "extra means add-ons, penalties, arrears or other fees; "
+                        "credit means rebates, discounts or negative adjustments"
                     ),
                 },
             },
@@ -181,7 +187,20 @@ def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
     used[today] = used.get(today, 0) + 1
 
     res = extract("bill.jpg", data, "image/jpeg")
-    bill = res.result or {}
+    bill = dict(res.result or {})
+    for k in (
+        "provider",
+        "bill_date",
+        "billing_period",
+        "due_date",
+        "units_kwh",
+        "total_amount",
+        "late_fee",
+    ):
+        bill.setdefault(k, None)
+    for k in ("units_kwh", "total_amount", "late_fee"):
+        if bill.get(k) == "":
+            bill[k] = None
     summary = summarise(bill)
     if lang != "en-IN":
         summary = post(
