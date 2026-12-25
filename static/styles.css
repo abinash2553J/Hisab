@@ -234,6 +234,51 @@ select {
   border: 1px solid var(--accent);
 }
 
+/* Spoken summary / Main audio */
+.audio-section {
+  max-width: 36rem;
+  margin-bottom: 1.5rem;
+  padding: 1rem 1.15rem;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  border-radius: 0.6rem;
+}
+
+.audio-loading {
+  margin: 0;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.audio-ready,
+.audio-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem 0.9rem;
+}
+
+.play-btn {
+  flex: 0 1 auto;
+}
+
+.ai-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.audio-error-msg {
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.audio-summary {
+  margin: 0.75rem 0 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 /* Charges + Original Bill */
 .charges-layout {
   display: grid;

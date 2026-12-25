@@ -4,7 +4,148 @@ const current = {
   scanId: null,
   requestNo: 0,
   blobUrl: null,
+  clips: {},
 };
+
+const audioUi = (() => {
+  const section = $("audio-section");
+
+  const status = document.createElement("p");
+  status.id = "audio-status";
+  status.className = "audio-loading";
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+
+  const readyRow = document.createElement("div");
+  readyRow.id = "audio-ready";
+  readyRow.className = "audio-ready";
+  readyRow.hidden = true;
+
+  const playBtn = document.createElement("button");
+  playBtn.type = "button";
+  playBtn.id = "play-btn";
+  playBtn.className = "btn-primary play-btn";
+  playBtn.textContent = "▶ Play explanation";
+
+  const aiTag = document.createElement("span");
+  aiTag.className = "ai-label";
+  aiTag.textContent = "AI-generated voice";
+
+  readyRow.append(playBtn, aiTag);
+
+  const errorRow = document.createElement("div");
+  errorRow.id = "audio-error";
+  errorRow.className = "audio-error";
+  errorRow.hidden = true;
+
+  const errorMsg = document.createElement("span");
+  errorMsg.id = "audio-error-msg";
+  errorMsg.className = "audio-error-msg";
+
+  const retryBtn = document.createElement("button");
+  retryBtn.type = "button";
+  retryBtn.id = "retry-audio-btn";
+  retryBtn.className = "btn-secondary";
+  retryBtn.textContent = "Try the audio again";
+
+  errorRow.append(errorMsg, retryBtn);
+
+  const summary = document.createElement("p");
+  summary.id = "audio-summary";
+  summary.className = "audio-summary";
+
+  const player = document.createElement("audio");
+  player.id = "main-audio";
+  player.preload = "auto";
+
+  section.append(status, readyRow, errorRow, summary, player);
+  return { section, status, readyRow, playBtn, errorRow, errorMsg, retryBtn, summary, player };
+})();
+
+function stopMainAudio() {
+  audioUi.player.pause();
+  audioUi.player.removeAttribute("src");
+  audioUi.player.load();
+  audioUi.playBtn.textContent = "▶ Play explanation";
+}
+
+async function loadClip(label) {
+  const scanId = current.scanId;
+  if (!scanId) throw new Error("Scan the bill again.");
+  if (current.clips[label]) return current.clips[label];
+
+  const promise = (async () => {
+    const res = await fetch("/api/speak", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scan_id: scanId, label }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || "Could not create the audio.");
+    return `data:audio/wav;base64,${data.audio}`;
+  })();
+
+  current.clips[label] = promise;
+  try {
+    return await promise;
+  } catch (err) {
+    if (current.clips[label] === promise) delete current.clips[label];
+    throw err;
+  }
+}
+
+async function requestMainAudio() {
+  const reqNo = current.requestNo;
+  const scanId = current.scanId;
+  if (!scanId) return;
+
+  stopMainAudio();
+  audioUi.section.hidden = false;
+  audioUi.readyRow.hidden = true;
+  audioUi.errorRow.hidden = true;
+  audioUi.status.hidden = false;
+  audioUi.status.textContent = "Making the audio…";
+
+  try {
+    const url = await loadClip("A");
+    if (reqNo !== current.requestNo || scanId !== current.scanId) return;
+    audioUi.player.src = url;
+    audioUi.status.hidden = true;
+    audioUi.status.textContent = "";
+    audioUi.readyRow.hidden = false;
+  } catch (err) {
+    if (reqNo !== current.requestNo || scanId !== current.scanId) return;
+    audioUi.status.hidden = true;
+    audioUi.status.textContent = "";
+    audioUi.errorMsg.textContent =
+      err instanceof TypeError
+        ? "Could not reach the server for audio."
+        : err.message || "Could not create the audio.";
+    audioUi.errorRow.hidden = false;
+  }
+}
+
+audioUi.playBtn.addEventListener("click", () => {
+  if (audioUi.player.paused) {
+    audioUi.player.play().catch(() => {
+      audioUi.errorMsg.textContent = "Could not play the audio.";
+      audioUi.errorRow.hidden = false;
+    });
+  } else {
+    audioUi.player.pause();
+  }
+});
+audioUi.player.addEventListener("play", () => {
+  audioUi.playBtn.textContent = "❚❚ Pause explanation";
+});
+audioUi.player.addEventListener("pause", () => {
+  audioUi.playBtn.textContent = "▶ Play explanation";
+});
+audioUi.player.addEventListener("ended", () => {
+  audioUi.player.currentTime = 0;
+  audioUi.playBtn.textContent = "▶ Play explanation";
+});
+audioUi.retryBtn.addEventListener("click", () => requestMainAudio());
 
 function formatAmount(value) {
   return value == null || value === "" ? "Not found" : `₹${value}`;
@@ -84,6 +225,11 @@ function renderBill(data) {
   $("bill-box").hidden = true;
   $("bill-caption").textContent = "";
   if ($("source-dialog").open) $("source-dialog").close();
+
+  stopMainAudio();
+  audioUi.section.hidden = true;
+  audioUi.summary.textContent = data.summary || "";
+  audioUi.summary.hidden = !data.summary;
 
   $("stub-provider").textContent = bill.provider || "Bill";
   $("stub-amount").textContent = formatAmount(bill.total_amount);
@@ -200,6 +346,8 @@ $("file").addEventListener("change", async () => {
 
   const reqNo = ++current.requestNo;
   current.scanId = null;
+  current.clips = {};
+  stopMainAudio();
   $("status").textContent = "Reading your bill. This can take a minute.";
 
   try {
@@ -220,9 +368,11 @@ $("file").addEventListener("change", async () => {
     $("bill-img").src = current.blobUrl;
     $("dialog-img").src = current.blobUrl;
     current.scanId = data.scan_id;
+    current.clips = {};
 
     renderBill(data);
     $("status").textContent = "";
+    requestMainAudio();
   } catch (err) {
     if (reqNo !== current.requestNo) return;
     $("status").textContent = err.message || "Something went wrong. Try again.";
