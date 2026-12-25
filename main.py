@@ -256,6 +256,11 @@ def build_segments(bill: dict, lang: str) -> list[dict]:
 
 @app.get("/")
 def home():
+    return FileResponse(STATIC_DIR / "landing.html")
+
+
+@app.get("/app")
+def scanner_app():
     return FileResponse(STATIC_DIR / "index.html")
 
 

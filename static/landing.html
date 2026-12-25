@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hisab — Hear what your electricity bill actually asks for</title>
+  <meta name="description" content="Photograph an electricity bill on your phone. See the amount due and last date first, catch extra charges, and hear every line explained in Odia, Hindi, or English.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wght@400;500;600;700&family=Anek+Latin:wght@400;500;600;700&family=Anek+Odia:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/design-tokens.css">
+  <link rel="stylesheet" href="/static/landing.css">
+</head>
+<body>
+  <header class="site-nav-wrap">
+    <nav class="site-nav container" aria-label="Primary">
+      <a href="/" class="nav-brand">
+        <span class="nav-wordmark">Hisab</span>
+        <span class="nav-scripts" aria-hidden="true">हिसाब · ହିସାବ</span>
+      </a>
+      <div class="nav-links">
+        <a href="#listen-along" class="nav-link">Listen Along</a>
+        <a href="#trust" class="nav-link">Trust &amp; Math</a>
+        <a href="#voice-lab-story" class="nav-link">Voice Lab</a>
+        <a href="/app" class="btn-outline-pill js-app-link">Open scanner</a>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Section 1: Public Opening + Live Interactive Bahi Stub -->
+    <section class="hero-section container" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="script-kicker">ଓଡ଼ିଆ · हिन्दी · ENGLISH — PHONE-FIRST BILL GUIDE</p>
+        <h1 id="hero-title">Your electricity bill, read aloud in the language spoken at home.</h1>
+        <p class="hero-lead">
+          Photograph a paper bill on your phone. Hisab puts the amount due and last date up front, flags extra fees worth checking, and reads each figure aloud while highlighting it on screen.
+        </p>
+
+        <div class="lang-picker-block">
+          <span class="picker-caption" id="lang-tabs-label">Preview language</span>
+          <div class="clip-tabs" id="lang-tabs" role="group" aria-labelledby="lang-tabs-label">
+            <div class="clip-tabs-base">
+              <button type="button" class="clip-tab is-selected" data-lang="od-IN" aria-pressed="true">ଓଡ଼ିଆ</button>
+              <button type="button" class="clip-tab" data-lang="hi-IN" aria-pressed="false">हिन्दी</button>
+              <button type="button" class="clip-tab" data-lang="en-IN" aria-pressed="false">English</button>
+            </div>
+            <div class="clip-tabs-overlay" id="lang-tabs-overlay" aria-hidden="true">
+              <span class="clip-tab-mirror">ଓଡ଼ିଆ</span>
+              <span class="clip-tab-mirror">हिन्दी</span>
+              <span class="clip-tab-mirror">English</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-actions">
+          <a href="/app?lang=od-IN" id="hero-cta" class="btn-primary-pill js-app-link">Scan your bill</a>
+          <button type="button" id="hero-step-btn" class="btn-outline-pill">Step through sample</button>
+        </div>
+        <p class="hero-privacy">Your bill photo is sent to Sarvam AI to read and translate. Delete this app’s copy anytime.</p>
+      </div>
+
+      <div class="hero-stage" aria-label="Interactive sample bill preview">
+        <div class="demo-stub">
+          <div class="bahi-double-rule" aria-hidden="true"></div>
+          <div class="demo-stub-top">
+            <div class="demo-provider-row">
+              <p id="demo-field-provider" class="demo-provider">Sunbeam Power Company</p>
+              <span class="sample-tag">Sample bill</span>
+            </div>
+            <div class="demo-hero-numbers">
+              <div id="demo-field-amount" class="demo-stat">
+                <span class="meta-label">Amount due</span>
+                <strong class="demo-rupees">₹1,234</strong>
+              </div>
+              <div id="demo-field-due" class="demo-stat">
+                <span class="meta-label">Pay by</span>
+                <strong class="demo-date">10 January 2027</strong>
+                <span class="pill-neem">Due in 16 days</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="demo-perforation" aria-hidden="true"></div>
+
+          <div class="demo-stub-bottom">
+            <div class="demo-meta-item">
+              <span class="meta-label">Units</span>
+              <strong>186 kWh</strong>
+            </div>
+            <div class="demo-meta-item">
+              <span class="meta-label">Billing period</span>
+              <strong>November 2026</strong>
+            </div>
+            <div id="demo-field-late" class="demo-meta-item">
+              <span class="meta-label">If paid late</span>
+              <strong>₹50</strong>
+            </div>
+          </div>
+
+          <div class="demo-audio-bar">
+            <div class="demo-audio-controls">
+              <button type="button" id="demo-next-btn" class="btn-stone-small">Highlight next line</button>
+              <span class="demo-step-count" id="demo-step-count">Line 1 of 5</span>
+            </div>
+            <p id="demo-transcript" class="demo-transcript" aria-live="polite"></p>
+          </div>
+
+          <div id="demo-field-extra" class="demo-extra-row">
+            <div class="demo-extra-left">
+              <span class="demo-extra-name">Previous arrears</span>
+              <span class="pill-haldi-solid">Worth checking</span>
+            </div>
+            <strong class="demo-extra-amt">₹215</strong>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Why Bills Confuse (Warm Khadi Band) -->
+    <section class="band-warm reveal-section" id="problem" aria-labelledby="problem-title">
+      <div class="container split-asymmetric">
+        <div class="section-intro">
+          <h2 id="problem-title">Utility bills are printed for accounting systems, not households.</h2>
+          <p>
+            Important numbers sit buried between slab codes, fuel surcharges, and ambiguous dates like <code>03/04/2027</code>. When English isn’t the first language at home, paying a routine electricity bill becomes guesswork.
+          </p>
+        </div>
+
+        <div class="contrast-pair">
+          <div class="raw-bill-card" aria-label="Typical dense bill lines">
+            <p class="card-caption">What arrives at the door</p>
+            <ul class="raw-lines">
+              <li><span>FIXED/DEMAND CHG (3KW)</span><span>80.00</span></li>
+              <li><span>ENERGY CHG SLAB 0-200U</span><span>837.00</span></li>
+              <li><span>ELEC. DUTY @ 4.00%</span><span>37.00</span></li>
+              <li><span>MTR RENT /HIRE CHG</span><span>40.00</span></li>
+              <li><span>ARR. B/F + LPS ADJ</span><span>240.00</span></li>
+              <li><span>DUE DT: 03/04/2027</span><span>1234.00</span></li>
+            </ul>
+          </div>
+
+          <div class="clarity-card" aria-label="What Hisab surfaces first">
+            <p class="card-caption">What Hisab answers first</p>
+            <dl class="clarity-list">
+              <div>
+                <dt>What to pay</dt>
+                <dd><strong>₹1,234</strong> — shown before audio even finishes loading.</dd>
+              </div>
+              <div>
+                <dt>When it is due</dt>
+                <dd>Printed date verbatim, with an India-time day count only when the month name is unambiguous.</dd>
+              </div>
+              <div>
+                <dt>What needs a second look</dt>
+                <dd>Arrears, meter rent, and surcharges tagged <strong>Worth checking</strong> in words, never colour alone.</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Listen Along & Trilingual Scripts -->
+    <section class="section-cream container reveal-section" id="listen-along" aria-labelledby="listen-title">
+      <div class="section-header-wide">
+        <h2 id="listen-title">Listen sentence by sentence while the matching number lights up.</h2>
+        <p>
+          Instead of reading a whole bill in one uninterrupted stream, Hisab breaks the summary into short per-field clips. Tap Play and watch the provider, total, due date, and flagged charges illuminate in order.
+        </p>
+      </div>
+
+      <div class="script-columns">
+        <article class="script-card">
+          <header class="script-card-head">
+            <span class="script-native">ଓଡ଼ିଆ</span>
+            <span class="script-code">Odia · od-IN</span>
+          </header>
+          <p class="script-quote" lang="or">“ସମୁଦାୟ ଦେୟ ରାଶି ₹1,234 ଅଟେ। ଏହାକୁ 10 January 2027 ସୁଦ୍ଧା ପୈଠ କରନ୍ତୁ।”</p>
+          <p class="script-note">Translated with Sarvam <code>mayura:v1</code> and cached per segment so replaying costs zero wait.</p>
+        </article>
+
+        <article class="script-card">
+          <header class="script-card-head">
+            <span class="script-native">हिन्दी</span>
+            <span class="script-code">Hindi · hi-IN</span>
+          </header>
+          <p class="script-quote" lang="hi">“कुल देय राशि ₹1,234 है। इसे 10 January 2027 तक जमा करें।”</p>
+          <p class="script-note">Pause mid-bill and resume from the exact line, or edit a number to stop stale audio immediately.</p>
+        </article>
+
+        <article class="script-card">
+          <header class="script-card-head">
+            <span class="script-native">English</span>
+            <span class="script-code">Indian English · en-IN</span>
+          </header>
+          <p class="script-quote">“The total amount is 1234 rupees. Pay it by 10 January 2027.”</p>
+          <p class="script-note">If voice generation ever fails on a weak connection, the bill stays on screen with a one-tap retry.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Section 4: Trust, Evidence Lens & Decimal Math -->
+    <section class="section-cream container reveal-section" id="trust" aria-labelledby="trust-title">
+      <div class="trust-ledger">
+        <div class="bahi-double-rule" aria-hidden="true"></div>
+        <div class="trust-grid">
+          <div class="trust-copy">
+            <h2 id="trust-title">AI reads the photo. Python checks the arithmetic. You see the proof on the paper.</h2>
+            <p>
+              Language models shouldn’t do household accounting in their heads. Every figure Hisab extracts stays tied to its printed region on your bill photo and is verified with exact <code>Decimal</code> math.
+            </p>
+          </div>
+
+          <div class="trust-proofs">
+            <div class="proof-row">
+              <div class="proof-head">
+                <strong>Exact line-item sum check</strong>
+                <span class="pill-haldi-outline">±₹1 rounding tolerance</span>
+              </div>
+              <p>Charges and negative rebates are summed in Python <code>Decimal</code>. If they don’t match the printed total, Hisab warns: <em>“These lines don’t add up to the total.”</em></p>
+            </div>
+
+            <div class="proof-row">
+              <div class="proof-head">
+                <strong>220% zoomable Evidence Lens</strong>
+                <span class="pill-haldi-outline">Check on bill &lt; 0.7</span>
+              </div>
+              <p>Tap any charge to frame its exact bounding box on your bill photo—sticky beside the list on wide screens, or in a touch-pannable bottom sheet on phones. Missing figures say <strong>Not found</strong>, never <code>₹0</code>.</p>
+            </div>
+
+            <div class="proof-row">
+              <div class="proof-head">
+                <strong>Editable before you listen again</strong>
+                <span class="pill-neem">Edited by you</span>
+              </div>
+              <p>If glare blurred a digit or date, fix it inline (up to 3 edits per scan). Hisab recalculates the math check, clears old audio, and regenerates the spoken script.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 5: Interactive Trilingual Household Glossary -->
+    <section class="band-warm reveal-section" id="glossary-preview" aria-labelledby="glossary-title">
+      <div class="container split-asymmetric">
+        <div class="section-intro">
+          <h2 id="glossary-title">Plain words for four charges on almost every electricity bill.</h2>
+          <p>
+            Bills stay printed in English even when spoken aloud in Odia or Hindi. Hisab pairs the familiar English bill term with its everyday meaning in your chosen language.
+          </p>
+          <p class="active-lang-indicator">Showing definitions in <strong id="glossary-lang-name">ଓଡ଼ିଆ (Odia)</strong> — switch in the top preview to compare.</p>
+        </div>
+
+        <dl class="landing-glossary-grid" id="landing-glossary-list"></dl>
+      </div>
+    </section>
+
+    <!-- Section 6: Blind Voice Lab -->
+    <section class="section-cream container reveal-section" id="voice-lab-story" aria-labelledby="voicelab-title">
+      <div class="voicelab-showcase">
+        <div class="voicelab-copy">
+          <h2 id="voicelab-title">A blind listening lab for Indian-language AI voices.</h2>
+          <p>
+            After checking a bill, listeners can optionally compare two shuffled TTS voices—<strong>Voice A</strong> and <strong>Voice B</strong>—reading the exact same explanation.
+          </p>
+          <ul class="clean-points">
+            <li><strong>Truly blind until saved:</strong> Model names never appear in network responses until your vote is recorded, and each scan accepts only one vote.</li>
+            <li><strong>Zero wasted wait:</strong> Voice B is synthesized only if you open Voice Lab.</li>
+            <li><strong>Consent-first logging:</strong> Spoken bill text is never saved unless you explicitly tick the opt-in box, and is never exposed by <code>/api/results</code>.</li>
+          </ul>
+        </div>
+
+        <div class="voicelab-mock" aria-label="Illustration of blind Voice A and Voice B cards">
+          <div class="mock-voice-pair">
+            <div class="mock-voice-box">
+              <div class="mock-voice-top">
+                <strong>Voice A</strong>
+                <span class="pill-hidden-model">Hidden until vote</span>
+              </div>
+              <div class="mock-waveform" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+              <p class="mock-ticks">✓ Amount &nbsp;·&nbsp; ✓ Due date &nbsp;·&nbsp; ✓ Charge names</p>
+            </div>
+            <div class="mock-voice-box">
+              <div class="mock-voice-top">
+                <strong>Voice B</strong>
+                <span class="pill-hidden-model">Hidden until vote</span>
+              </div>
+              <div class="mock-waveform" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+              <p class="mock-ticks">✓ Amount &nbsp;·&nbsp; ✓ Due date</p>
+            </div>
+          </div>
+          <p class="mock-caption">Optional 1–5 ratings for clarity, pronunciation, naturalness, and pacing export cleanly for evaluation.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 7: Privacy-Safe Share Card, Calendar, Comparison & Delete -->
+    <section class="section-cream container reveal-section" id="privacy-tools" aria-labelledby="tools-title">
+      <div class="tools-showcase-grid">
+        <div class="share-card-demo">
+          <canvas id="landing-share-canvas" width="1200" height="675" role="img" aria-label="Sample privacy-safe share card showing only Amount due ₹1,234, Due date 10 January 2027, and 186 kWh"></canvas>
+          <p class="card-caption">Generated locally on a browser canvas: amount, due date, and units only—no name, account number, provider, or bill photo.</p>
+        </div>
+
+        <div class="tools-copy">
+          <h2 id="tools-title">Share the amount with family without forwarding your personal details.</h2>
+          <div class="mini-feature-stack">
+            <div>
+              <h3>Clean image card &amp; due-date calendar file</h3>
+              <p>Send a clear rupee slip on WhatsApp without exposing your home address or consumer number, or add an all-day <code>.ics</code> reminder firing one day before the bill is due.</p>
+            </div>
+            <div>
+              <h3>Two-bill comparison</h3>
+              <p>Scan last month’s bill and this month’s bill to see exact changes in total, kWh units, and matched line items—plus which charges are newly added or gone.</p>
+            </div>
+            <div>
+              <h3>One-tap delete &amp; clean server logs</h3>
+              <p><strong>Delete this scan</strong> wipes the in-memory bill and cached audio from Hisab immediately. Upstream error logs record only HTTP status codes and request IDs—never bill text.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 8: Closing Invitation -->
+    <section class="closing-section container reveal-section" aria-labelledby="closing-title">
+      <div class="closing-inner">
+        <p class="script-kicker">ଓଡ଼ିଆ · हिन्दी · ENGLISH</p>
+        <h2 id="closing-title">Check this month’s electricity bill in a minute.</h2>
+        <p>No sign-up. Choose your language, take a clear photo of the bill, and see—or hear—what is due.</p>
+        <div class="closing-actions">
+          <a href="/app?lang=od-IN" class="btn-primary-pill js-app-link">Open Hisab scanner</a>
+          <a href="/api/results" class="btn-outline-pill">View informal voice results</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Oura Near-Black Ink Footer World -->
+  <footer class="ink-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <p class="footer-wordmark">Hisab <span>हिसाब · ହିସାବ</span></p>
+        <p class="footer-note">
+          Built on FastAPI with Sarvam Document Intelligence, <code>mayura:v1</code> translation, and <code>bulbul</code> text-to-speech, paired with Python <code>Decimal</code> verification.
+        </p>
+      </div>
+      <div class="footer-meta">
+        <p class="footer-note">
+          <strong>Honest limits:</strong> Active scans live in single-worker memory (up to 50 recent scans) and clear on restart. Ambiguous numeric dates omit countdowns rather than guessing, and Voice Lab results reflect informal listener feedback.
+        </p>
+        <div class="footer-links">
+          <a href="/app" class="js-app-link">Open scanner</a>
+          <a href="#trust">How math check works</a>
+          <a href="/api/results">Voice test totals (JSON)</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/static/share.js"></script>
+  <script src="/static/landing.js"></script>
+</body>
+</html>

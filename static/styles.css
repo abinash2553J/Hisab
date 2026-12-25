@@ -59,9 +59,33 @@ textarea {
   margin-bottom: var(--spacing-xl);
 }
 
+.brand-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-bottom: var(--spacing-xxs);
+}
+
 .brand-seal {
   color: var(--color-clay);
-  margin-bottom: var(--spacing-xxs);
+  margin: 0;
+}
+
+.back-home-link {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--color-stone);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  transition: color 140ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .back-home-link:hover {
+    color: var(--color-primary);
+  }
 }
 
 .brand h1 {

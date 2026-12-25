@@ -520,6 +520,13 @@ function renderGlossary(lang) {
   }
 }
 
+const urlLang =
+  typeof window !== "undefined" && window.location?.search
+    ? new URLSearchParams(window.location.search).get("lang")
+    : null;
+if (urlLang && GLOSSARY[urlLang] && $("lang")) {
+  $("lang").value = urlLang;
+}
 renderGlossary($("lang")?.value || "od-IN");
 $("lang")?.addEventListener("change", () => renderGlossary($("lang").value));
 

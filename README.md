@@ -49,7 +49,7 @@ TTS_MODELS=bulbul:v4-flash
 ADMIN_TOKEN=choose_a_long_random_string
 ```
 
-Start the server with a **single worker**:
+Start the server with a **single worker** (`/` serves the landing page; `/app` opens the bill scanner):
 
 ```powershell
 .\.venv\Scripts\uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1

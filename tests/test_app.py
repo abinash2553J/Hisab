@@ -643,3 +643,17 @@ def test_compare_zero_baseline(client, monkeypatch):
     assert body["total"]["change"] == 500 and body["total"]["percent"] is None
     assert body["units"] == {"previous": None, "current": 90, "change": None, "percent": None}
     assert body["charges"][0]["change"] == 40 and body["charges"][0]["percent"] is None
+
+
+def test_landing_and_app_routes(client):
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "/app" in home.text
+    assert "lang-tabs-overlay" in home.text
+
+    scanner = client.get("/app")
+    assert scanner.status_code == 200
+    assert 'id="upload-btn"' in scanner.text
+
+    for asset in ("/static/design-tokens.css", "/static/landing.css", "/static/landing.js"):
+        assert client.get(asset).status_code == 200
