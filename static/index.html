@@ -70,7 +70,8 @@
 </select>
 <input id="file" type="file" accept="image/*">
 <p id="status" role="status"></p>
-<audio id="audio" controls hidden></audio>
+<p><small>Voices are AI-generated. <a href="/api/results">Test results</a></small></p>
+<div id="clips"></div>
 <p id="summary"></p>
 <div id="rows"></div>
 <div id="wrap"><img id="img" alt="">
@@ -102,13 +103,40 @@
         $("rows").append(el);
     }
 
+    function showClips(list, lang) {
+        list.forEach((clip, i) => {
+            const box = document.createElement("fieldset");
+            box.innerHTML = `<legend>Voice ${"AB"[i]}</legend>
+      <audio controls></audio>
+      <p>Tick what you caught clearly:</p>
+      <label><input type="checkbox" name="amount"> Amount</label>
+      <label><input type="checkbox" name="date"> Due date</label>
+      <label><input type="checkbox" name="names"> Charge names</label>
+      <button>Save answer</button>`;
+            box.querySelector("audio").src = "data:audio/wav;base64," + clip.audio;
+            const button = box.querySelector("button");
+            button.onclick = async () => {
+                const vote = { model: clip.model, lang };
+                box.querySelectorAll("input").forEach(c => vote[c.name] = c.checked);
+                const res = await fetch("/api/feedback", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(vote)
+                });
+                button.textContent = res.ok ? "Saved: " + clip.model : "Try again";
+                button.disabled = res.ok;
+            };
+            $("clips").append(box);
+        });
+    }
+
     $("file").onchange = async () => {
         const f = $("file").files[0];
         if (!f) return;
         $("status").textContent = "Reading your bill. This can take a minute.";
         $("rows").textContent = $("summary").textContent = "";
         $("box").style.display = "none";
-        $("audio").hidden = true;
+        $("clips").textContent = "";
         try {
             // Redraw so rotation matches what Sarvam sees, and shrink large photos
             const bmp = await createImageBitmap(f, { imageOrientation: "from-image" });
@@ -121,7 +149,7 @@
 
             const form = new FormData();
             form.append("file", blob, "bill.jpg");
-            form.append("lang", $("lang").value);
+            const lang = $("lang").value; form.append("lang", lang);
             const res = await fetch("/api/scan", { method: "POST", body: form });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail);
@@ -133,8 +161,7 @@
             (bill.charges || []).forEach((ch, i) => row(ch.description, ch.amount,
                 notes.charges?.[i]?.amount, ch.kind?.toLowerCase() === "extra"));
             $("summary").textContent = data.summary;
-            $("audio").src = "data:audio/wav;base64," + data.audio;
-            $("audio").hidden = false;
+            showClips(data.clips, lang);
             $("status").textContent = "Yellow rows are worth checking.";
         } catch (e) {
             $("status").textContent = e.message || "Something went wrong. Try again.";

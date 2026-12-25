@@ -5,6 +5,11 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sarvamai import SarvamAI
+import base64, io, random, re, textwrap, wave
+from pydantic import BaseModel
+
+MODELS = ["bulbul:v4-flash", "bulbul:v4-pro"]
+LOG = Path(__file__).with_name("results.jsonl")
 
 load_dotenv(Path(__file__).with_name(".env"))
 KEY = os.environ["SARVAM_API_KEY"]
@@ -48,7 +53,7 @@ def extract(name, data, mime):
 
 def post(path, body):
     r = httpx.post(f"https://api.sarvam.ai/{path}", json=body,
-                   headers={"api-subscription-key": KEY}, timeout=60)
+                   headers={"api-subscription-key": KEY}, timeout=90)
     if r.status_code != 200:
         print(path, r.status_code, r.text)
         raise HTTPException(502, "Sarvam could not create the summary.")
@@ -70,6 +75,32 @@ def summarise(b):
                           for c in extras[:4])
         parts.append(f"Look carefully at these charges: {items}.")
     return " ".join(parts)[:900]
+
+def chunks(text, limit=450):
+    out, cur = [], ""
+    for sentence in re.split(r"(?<=[.!?।])\s+", text.strip()):
+        for piece in textwrap.wrap(sentence, limit):
+            if cur and len(cur) + len(piece) + 1 > limit:
+                out.append(cur)
+                cur = piece
+            else:
+                cur = f"{cur} {piece}".strip()
+    return out + [cur] if cur else out
+
+def speak(text, lang, model):
+    out = io.BytesIO()
+    with wave.open(out, "wb") as joined:
+        for i, part in enumerate(chunks(text)):
+            r = post("text-to-speech", {
+                "text": part, "language_code": lang, "model": model,
+                "speaker": VOICES[lang], "pace": 0.9})
+            if r.get("warnings"):
+                print(model, r.get("request_id"), r["warnings"])
+            with wave.open(io.BytesIO(base64.b64decode(r["audios"][0]))) as clip:
+                if i == 0:
+                    joined.setparams(clip.getparams())
+                joined.writeframes(clip.readframes(clip.getnframes()))
+    return base64.b64encode(out.getvalue()).decode()
 
 @app.get("/")
 def home():
@@ -94,8 +125,34 @@ def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
             "input": summary, "source_language_code": "en-IN",
             "target_language_code": lang, "model": "mayura:v1",
             "mode": "formal"})["translated_text"]
-    audio = post("text-to-speech", {
-        "text": summary, "target_language_code": lang,
-        "model": "bulbul:v4-flash", "speaker": VOICES[lang]})["audios"][0]
+        clips = [{"model": m, "audio": speak(summary, lang, m)} for m in MODELS]
+    random.shuffle(clips)
     return {"bill": res.result, "notes": res.annotations,
-            "summary": summary, "audio": audio}
+            "summary": summary, "clips": clips}
+
+class Vote(BaseModel):
+    model: str
+    lang: str
+    amount: bool
+    date: bool
+    names: bool
+
+@app.post("/api/feedback")
+def feedback(v: Vote):
+    if v.model not in MODELS or v.lang not in VOICES:
+        raise HTTPException(400, "Unknown model or language.")
+    with LOG.open("a", encoding="utf-8") as f:
+        f.write(v.model_dump_json() + "\n")
+    return {"ok": True}
+
+@app.get("/api/results")
+def results():
+    totals = {}
+    lines = LOG.read_text(encoding="utf-8").splitlines() if LOG.exists() else []
+    for v in map(json.loads, lines):
+        t = totals.setdefault(f"{v['model']} {v['lang']}",
+                              {"votes": 0, "amount": 0, "date": 0, "names": 0})
+        t["votes"] += 1
+        for k in ("amount", "date", "names"):
+            t[k] += v[k]
+    return totals
