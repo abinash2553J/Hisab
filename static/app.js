@@ -1079,6 +1079,34 @@ async function prepareImage(file) {
 
 $("upload-btn").addEventListener("click", () => $("file").click());
 
+$("delete-scan-btn").addEventListener("click", async () => {
+  const scanId = current.scanId;
+  if (!scanId) return;
+  const btn = $("delete-scan-btn");
+  btn.disabled = true;
+  try {
+    const res = await fetch(`/api/scan/${encodeURIComponent(scanId)}`, { method: "DELETE" });
+    if (!res.ok && res.status !== 404) throw new Error("Could not delete the scan. Try again.");
+    if (scanId !== current.scanId) return;
+    current.requestNo++;
+    current.scanId = null;
+    current.clips = {};
+    stopMainAudio();
+    stopAllAudio();
+    if ($("source-dialog").open) $("source-dialog").close();
+    if (current.blobUrl) URL.revokeObjectURL(current.blobUrl);
+    current.blobUrl = null;
+    $("bill-img").removeAttribute("src");
+    $("dialog-img").removeAttribute("src");
+    $("bill-view").hidden = true;
+    $("status").textContent = "Scan deleted from this app. Sarvam's processing copy is not affected.";
+  } catch (err) {
+    $("status").textContent = err.message || "Could not delete the scan. Try again.";
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 $("dialog-close").addEventListener("click", () => $("source-dialog").close());
 $("source-dialog").addEventListener("click", (e) => {
   if (e.target === $("source-dialog")) $("source-dialog").close();

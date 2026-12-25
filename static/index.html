@@ -28,6 +28,7 @@
         <input id="file" type="file" accept="image/*" hidden>
         <button type="button" id="upload-btn" class="btn-primary">Scan a bill</button>
       </div>
+      <p class="privacy-note">Your bill photo is sent to Sarvam AI to read and explain it.</p>
       <p id="status" class="status" role="status" aria-live="polite"></p>
     </header>
 
@@ -151,6 +152,13 @@
             </form>
           </div>
         </details>
+      </section>
+      <section id="tools-section" class="tools-section" aria-label="Scan tools">
+        <div class="tool-block">
+          <h2>Privacy</h2>
+          <button type="button" id="delete-scan-btn" class="btn-secondary">Delete this scan</button>
+          <p class="hint">Removes this app's copy of the bill and its audio. It does not delete the copy Sarvam processed.</p>
+        </div>
       </section>
     </main>
   </div>

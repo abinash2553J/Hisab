@@ -4,6 +4,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 os.environ.setdefault("SARVAM_API_KEY", "test-key")
@@ -478,3 +479,36 @@ def test_segment_audio_is_cached(client):
         json={"scan_id": scan_id, "label": "A", "segment": 99},
     )
     assert out_of_range.status_code == 404
+
+
+def test_deleted_scan_is_404(client):
+    scan_id = client.post(
+        "/api/scan",
+        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        data={"lang": "en-IN"},
+    ).json()["scan_id"]
+
+    assert client.delete(f"/api/scan/{scan_id}").status_code == 200
+    assert scan_id not in main.scans
+
+    gone = client.post("/api/speak", json={"scan_id": scan_id, "label": "A"})
+    assert gone.status_code == 404
+    assert gone.json()["detail"] == "Scan the bill again."
+    assert client.delete(f"/api/scan/{scan_id}").status_code == 404
+
+
+def test_logs_skip_bill_text(monkeypatch, capsys):
+    class FakeResponse:
+        status_code = 500
+        text = "Sunbeam Power 1234 rupees"
+        headers = {"x-request-id": "req-123"}
+
+        def json(self):
+            return {"error": {"message": "Sunbeam Power 1234 rupees"}}
+
+    monkeypatch.setattr(main.httpx, "post", lambda *a, **k: FakeResponse())
+    with pytest.raises(HTTPException):
+        main.post("translate", {"input": "Sunbeam Power 1234 rupees"})
+    out = capsys.readouterr().out
+    assert "500" in out and "req-123" in out
+    assert "Sunbeam" not in out and "1234" not in out

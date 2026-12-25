@@ -92,6 +92,21 @@ def extract(name, data, mime):
     raise HTTPException(502, "Could not read the bill. Try a clearer photo.")
 
 
+def request_id(r) -> str | None:
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        body = {}
+    err = body.get("error") if isinstance(body.get("error"), dict) else {}
+    return (
+        r.headers.get("x-request-id")
+        or body.get("request_id")
+        or err.get("request_id")
+    )
+
+
 def post(path, body):
     r = httpx.post(
         f"https://api.sarvam.ai/{path}",
@@ -100,7 +115,8 @@ def post(path, body):
         timeout=90,
     )
     if r.status_code != 200:
-        print(path, r.status_code, r.text)
+        # Status and request ID only: error bodies can echo bill text.
+        print(path, r.status_code, request_id(r))
         raise HTTPException(502, "Sarvam could not create the summary.")
     return r.json()
 
@@ -196,7 +212,7 @@ def speak(text, lang, model):
                 },
             )
             if r.get("warnings"):
-                print(model, r.get("request_id"), r["warnings"])
+                print("text-to-speech warnings", model, r.get("request_id"))
             with wave.open(io.BytesIO(base64.b64decode(r["audios"][0]))) as clip:
                 if i == 0:
                     joined.setparams(clip.getparams())
@@ -296,6 +312,13 @@ def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
         "math": check_total(bill.get("charges"), bill.get("total_amount")),
         "voice_lab": len(models) > 1,
     }
+
+
+@app.delete("/api/scan/{scan_id}")
+def delete_scan(scan_id: str):
+    if scans.pop(scan_id, None) is None:
+        raise HTTPException(404, "Scan the bill again.")
+    return {"deleted": True}
 
 
 class SpeakRequest(BaseModel):
