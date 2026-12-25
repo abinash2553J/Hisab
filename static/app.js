@@ -5,6 +5,8 @@ const current = {
   requestNo: 0,
   blobUrl: null,
   clips: {},
+  labLoadedScanId: null,
+  voted: false,
 };
 
 const audioUi = (() => {
@@ -145,7 +147,167 @@ audioUi.player.addEventListener("ended", () => {
   audioUi.player.currentTime = 0;
   audioUi.playBtn.textContent = "▶ Play explanation";
 });
-audioUi.retryBtn.addEventListener("click", () => requestMainAudio());
+function stopAllAudio(except = null) {
+  for (const el of [audioUi.player, $("lab-audio-a"), $("lab-audio-b")]) {
+    if (el && el !== except && !el.paused) el.pause();
+  }
+}
+
+function resetVoiceLab(enabled) {
+  const section = $("voice-lab");
+  const details = $("lab-details");
+  for (const id of ["lab-audio-a", "lab-audio-b"]) {
+    const a = $(id);
+    a.pause();
+    a.removeAttribute("src");
+    a.load();
+  }
+  current.labLoadedScanId = null;
+  current.voted = false;
+  details.open = false;
+  section.hidden = !enabled;
+
+  $("lab-form").reset();
+  $("share-script").checked = false;
+  $("lab-comment").value = "";
+  $("lab-submit").disabled = false;
+  $("lab-submit").textContent = "Save vote";
+  $("lab-status").textContent = "";
+  $("lab-results-wrap").hidden = true;
+  $("lab-audio-status").hidden = true;
+  $("lab-audio-status").textContent = "";
+  $("lab-audio-error").hidden = true;
+  $("model-reveal-a").hidden = true;
+  $("model-reveal-a").textContent = "";
+  $("model-reveal-b").hidden = true;
+  $("model-reveal-b").textContent = "";
+  $("lab-form")
+    .querySelectorAll("input, textarea")
+    .forEach((el) => {
+      el.disabled = false;
+    });
+}
+
+async function loadVoiceLabClips() {
+  const reqNo = current.requestNo;
+  const scanId = current.scanId;
+  if (!scanId || current.labLoadedScanId === scanId) return;
+
+  const statusEl = $("lab-audio-status");
+  const errRow = $("lab-audio-error");
+  errRow.hidden = true;
+  statusEl.textContent = "Making comparison audio…";
+  statusEl.hidden = false;
+
+  try {
+    const [urlA, urlB] = await Promise.all([loadClip("A"), loadClip("B")]);
+    if (reqNo !== current.requestNo || scanId !== current.scanId) return;
+    $("lab-audio-a").src = urlA;
+    $("lab-audio-b").src = urlB;
+    current.labLoadedScanId = scanId;
+    statusEl.hidden = true;
+    statusEl.textContent = "";
+  } catch (err) {
+    if (reqNo !== current.requestNo || scanId !== current.scanId) return;
+    statusEl.hidden = true;
+    statusEl.textContent = "";
+    $("lab-audio-error-msg").textContent =
+      err instanceof TypeError
+        ? "Could not reach the server for Voice B."
+        : err.message || "Could not load both voices.";
+    errRow.hidden = false;
+  }
+}
+
+audioUi.player.addEventListener("play", () => stopAllAudio(audioUi.player));
+$("lab-audio-a").addEventListener("play", () => stopAllAudio($("lab-audio-a")));
+$("lab-audio-b").addEventListener("play", () => stopAllAudio($("lab-audio-b")));
+
+$("lab-details").addEventListener("toggle", () => {
+  if ($("lab-details").open) loadVoiceLabClips();
+});
+$("lab-retry-btn").addEventListener("click", () => loadVoiceLabClips());
+
+$("lab-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (current.voted || !current.scanId) return;
+
+  const chosen = $("lab-form").querySelector('input[name="winner"]:checked');
+  if (!chosen) {
+    $("lab-status").textContent = "Choose which voice was clearer before saving.";
+    const firstRadio = $("lab-form").querySelector('input[name="winner"]');
+    if (firstRadio) firstRadio.focus();
+    return;
+  }
+
+  const scanId = current.scanId;
+  const reqNo = current.requestNo;
+  const submitBtn = $("lab-submit");
+  submitBtn.disabled = true;
+  $("lab-status").textContent = "Saving your vote…";
+
+  const payload = {
+    scan_id: scanId,
+    winner: chosen.value,
+    caught: {
+      A: {
+        amount: $("caught-a-amount").checked,
+        date: $("caught-a-date").checked,
+        names: $("caught-a-names").checked,
+      },
+      B: {
+        amount: $("caught-b-amount").checked,
+        date: $("caught-b-date").checked,
+        names: $("caught-b-names").checked,
+      },
+    },
+    comment: $("lab-comment").value.trim().slice(0, 300),
+    share_script: $("share-script").checked,
+  };
+
+  try {
+    const res = await fetch("/api/feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (reqNo !== current.requestNo || scanId !== current.scanId) return;
+    if (!res.ok) {
+      if (res.status !== 409) submitBtn.disabled = false;
+      else current.voted = true;
+      $("lab-status").textContent = data.detail || "Could not save vote. Try again.";
+      return;
+    }
+
+    current.voted = true;
+    submitBtn.textContent = "Vote saved";
+    $("lab-form")
+      .querySelectorAll("input, textarea")
+      .forEach((el) => {
+        el.disabled = true;
+      });
+
+    const models = data.models || {};
+    if (models.A) {
+      $("model-reveal-a").textContent = models.A;
+      $("model-reveal-a").hidden = false;
+    }
+    if (models.B) {
+      $("model-reveal-b").textContent = models.B;
+      $("model-reveal-b").hidden = false;
+    }
+    $("lab-status").textContent = `Saved — Voice A: ${models.A || "?"}, Voice B: ${models.B || "?"}.`;
+    $("lab-results-wrap").hidden = false;
+  } catch (err) {
+    if (reqNo !== current.requestNo || scanId !== current.scanId) return;
+    submitBtn.disabled = false;
+    $("lab-status").textContent =
+      err instanceof TypeError
+        ? "Could not reach the server. Try saving again."
+        : err.message || "Could not save vote. Try again.";
+  }
+});
 
 function formatAmount(value) {
   return value == null || value === "" ? "Not found" : `₹${value}`;
@@ -230,6 +392,7 @@ function renderBill(data) {
   audioUi.section.hidden = true;
   audioUi.summary.textContent = data.summary || "";
   audioUi.summary.hidden = !data.summary;
+  resetVoiceLab(Boolean(data.voice_lab));
 
   $("stub-provider").textContent = bill.provider || "Bill";
   $("stub-amount").textContent = formatAmount(bill.total_amount);

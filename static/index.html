@@ -75,7 +75,83 @@
         </aside>
       </section>
 
-      <section id="voice-lab" class="voice-lab" aria-label="Voice comparison" hidden></section>
+      <section id="voice-lab" class="voice-lab" aria-label="Voice comparison" hidden>
+        <details id="lab-details" class="lab-details">
+          <summary id="lab-summary" class="lab-summary">
+            <span class="lab-summary-title">Voice Lab: compare two voices</span>
+            <span class="lab-summary-sub">Blind test — model names appear after you vote</span>
+          </summary>
+
+          <div class="lab-body">
+            <p id="lab-audio-status" class="audio-loading" role="status" aria-live="polite" hidden></p>
+            <div id="lab-audio-error" class="audio-error" hidden>
+              <span id="lab-audio-error-msg" class="audio-error-msg"></span>
+              <button type="button" id="lab-retry-btn" class="btn-secondary">Try loading voices again</button>
+            </div>
+
+            <form id="lab-form" class="lab-form" novalidate>
+              <div class="voice-grid">
+                <fieldset class="voice-card">
+                  <legend class="voice-legend">
+                    <span>Voice A</span>
+                    <span id="model-reveal-a" class="model-badge" hidden></span>
+                  </legend>
+                  <audio id="lab-audio-a" controls preload="none"></audio>
+                  <p class="ticks-prompt">Tick what you caught clearly:</p>
+                  <div class="ticks-list">
+                    <label class="check-row"><input type="checkbox" id="caught-a-amount"> <span>Amount</span></label>
+                    <label class="check-row"><input type="checkbox" id="caught-a-date"> <span>Due date</span></label>
+                    <label class="check-row"><input type="checkbox" id="caught-a-names"> <span>Charge names</span></label>
+                  </div>
+                </fieldset>
+
+                <fieldset class="voice-card">
+                  <legend class="voice-legend">
+                    <span>Voice B</span>
+                    <span id="model-reveal-b" class="model-badge" hidden></span>
+                  </legend>
+                  <audio id="lab-audio-b" controls preload="none"></audio>
+                  <p class="ticks-prompt">Tick what you caught clearly:</p>
+                  <div class="ticks-list">
+                    <label class="check-row"><input type="checkbox" id="caught-b-amount"> <span>Amount</span></label>
+                    <label class="check-row"><input type="checkbox" id="caught-b-date"> <span>Due date</span></label>
+                    <label class="check-row"><input type="checkbox" id="caught-b-names"> <span>Charge names</span></label>
+                  </div>
+                </fieldset>
+              </div>
+
+              <fieldset class="winner-box">
+                <legend class="field-heading">Which was clearer?</legend>
+                <div class="winner-options">
+                  <label class="radio-pill"><input type="radio" name="winner" value="A"> <span>Voice A</span></label>
+                  <label class="radio-pill"><input type="radio" name="winner" value="B"> <span>Voice B</span></label>
+                  <label class="radio-pill"><input type="radio" name="winner" value="same"> <span>About the same</span></label>
+                </div>
+              </fieldset>
+
+              <div class="comment-field">
+                <label class="field-heading" for="lab-comment">Optional comment</label>
+                <textarea id="lab-comment" rows="2" maxlength="300" placeholder="Any numbers or words that sounded unclear?"></textarea>
+              </div>
+
+              <label class="check-row consent-row">
+                <input type="checkbox" id="share-script">
+                <span>Share the spoken text with Sarvam. It includes amounts and the provider name.</span>
+              </label>
+
+              <div class="lab-actions">
+                <button type="submit" id="lab-submit" class="btn-primary lab-submit">Save vote</button>
+                <span class="ai-label">AI-generated voices</span>
+              </div>
+
+              <p id="lab-status" class="lab-status" role="status" aria-live="polite"></p>
+              <p id="lab-results-wrap" class="lab-results-wrap" hidden>
+                <a href="/api/results">View aggregated test results</a>
+              </p>
+            </form>
+          </div>
+        </details>
+      </section>
     </main>
   </div>
 
