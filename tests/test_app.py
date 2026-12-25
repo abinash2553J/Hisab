@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 os.environ.setdefault("SARVAM_API_KEY", "test-key")
 
 import main
-from billing import days_left
+from billing import check_total, days_left
 
 SAMPLE_BILL = {
     "provider": "Sunbeam Power Company",
@@ -275,3 +275,34 @@ def test_missing_units_stays_null(client, monkeypatch):
     assert missing_bill["units_kwh"] is None
     assert missing_bill["billing_period"] is None
     assert missing_bill["bill_date"] is None
+
+
+def test_check_total(client):
+    sample_charges = [{"amount": a} for a in (80, 837, 37, 40, 215, 25)]
+    assert check_total(sample_charges, 1234) == {"status": "match", "difference": 0}
+    assert check_total(sample_charges, 1234.75)["status"] == "match"
+
+    gap = check_total(sample_charges, 1284)
+    assert gap["status"] == "mismatch"
+    assert abs(gap["difference"]) == 50
+
+    with_credit = [{"amount": 500, "kind": "usage"}, {"amount": -45, "kind": "credit"}]
+    assert check_total(with_credit, 455) == {"status": "match", "difference": 0}
+
+    assert check_total([{"amount": 500}, {"amount": None}], 500) == {
+        "status": "unknown",
+        "difference": None,
+    }
+    assert check_total(sample_charges, None) == {
+        "status": "unknown",
+        "difference": None,
+    }
+    assert check_total([], 1234) == {"status": "unknown", "difference": None}
+
+    res = client.post(
+        "/api/scan",
+        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        data={"lang": "en-IN"},
+    )
+    assert res.status_code == 200
+    assert res.json()["math"] == {"status": "match", "difference": 0}

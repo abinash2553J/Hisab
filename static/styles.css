@@ -297,6 +297,17 @@ select {
   color: var(--muted);
 }
 
+.math-warning {
+  margin: 0 0 0.85rem;
+  padding: 0.65rem 0.85rem;
+  border: 1.5px solid var(--accent);
+  border-left-width: 4px;
+  border-radius: 0.45rem;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 700;
+}
+
 .charges-list {
   display: flex;
   flex-direction: column;

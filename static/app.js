@@ -168,7 +168,16 @@ const stubMeta = (() => {
   const units = makeBlock("stub-units", "Units");
   const bottom = $("stub-late-block")?.parentElement;
   if (bottom) bottom.append(period.wrap, units.wrap);
-  return { period, units };
+
+  const mathNotice = document.createElement("p");
+  mathNotice.id = "math-warning";
+  mathNotice.className = "math-warning";
+  mathNotice.setAttribute("role", "alert");
+  mathNotice.hidden = true;
+  const list = $("charges-list");
+  if (list?.parentElement) list.parentElement.insertBefore(mathNotice, list);
+
+  return { period, units, mathNotice };
 })();
 
 function stopAllAudio(except = null) {
@@ -451,6 +460,17 @@ function renderBill(data) {
   const hasUnits = bill.units_kwh != null && bill.units_kwh !== "";
   stubMeta.units.val.textContent = hasUnits ? `${bill.units_kwh} kWh` : "";
   stubMeta.units.wrap.hidden = !hasUnits;
+
+  if (data.math?.status === "mismatch") {
+    const gap = data.math.difference != null ? Math.abs(Number(data.math.difference)) : 0;
+    stubMeta.mathNotice.textContent = gap
+      ? `These lines don’t add up to the total (₹${gap} difference).`
+      : "These lines don’t add up to the total.";
+    stubMeta.mathNotice.hidden = false;
+  } else {
+    stubMeta.mathNotice.textContent = "";
+    stubMeta.mathNotice.hidden = true;
+  }
 
   const list = $("charges-list");
   list.textContent = "";

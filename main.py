@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sarvamai import SarvamAI
-from billing import days_left
+from billing import check_total, days_left
 
 ROOT = Path(__file__).parent
 LOG = ROOT / "results.jsonl"
@@ -232,6 +232,7 @@ def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
         "notes": res.annotations or {},
         "summary": summary,
         "days_left": days_left(bill.get("due_date"), today),
+        "math": check_total(bill.get("charges"), bill.get("total_amount")),
         "voice_lab": len(models) > 1,
     }
 
