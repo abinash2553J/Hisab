@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sarvamai import SarvamAI
-from billing import check_total, days_left
+from billing import check_total, days_left, to_decimal
 
 ROOT = Path(__file__).parent
 LOG = ROOT / "results.jsonl"
@@ -169,6 +169,22 @@ def get_scan(scan_id: str):
     return scan
 
 
+def build_summary(bill: dict, lang: str) -> str:
+    summary = summarise(bill)
+    if lang != "en-IN":
+        summary = post(
+            "translate",
+            {
+                "input": summary,
+                "source_language_code": "en-IN",
+                "target_language_code": lang,
+                "model": "mayura:v1",
+                "mode": "formal",
+            },
+        )["translated_text"]
+    return summary
+
+
 @app.get("/")
 def home():
     return FileResponse(STATIC_DIR / "index.html")
@@ -201,18 +217,7 @@ def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
     for k in ("units_kwh", "total_amount", "late_fee"):
         if bill.get(k) == "":
             bill[k] = None
-    summary = summarise(bill)
-    if lang != "en-IN":
-        summary = post(
-            "translate",
-            {
-                "input": summary,
-                "source_language_code": "en-IN",
-                "target_language_code": lang,
-                "model": "mayura:v1",
-                "mode": "formal",
-            },
-        )["translated_text"]
+    summary = build_summary(bill, lang)
 
     pool = list(TTS_MODELS[:2])
     random.shuffle(pool)
@@ -221,6 +226,7 @@ def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
     while len(scans) >= MAX_SCANS:
         scans.pop(next(iter(scans)))
     scans[scan_id] = {
+        "bill": bill,
         "lang": lang,
         "summary": summary,
         "models": models,
@@ -251,6 +257,41 @@ def speak_clip(req: SpeakRequest):
     if req.label not in scan["audio"]:
         scan["audio"][req.label] = speak(scan["summary"], scan["lang"], model)
     return {"audio": scan["audio"][req.label]}
+
+
+class Correction(BaseModel):
+    scan_id: str
+    field: Literal["total_amount", "due_date"]
+    value: float | int | str
+
+
+@app.post("/api/correct")
+def correct(req: Correction):
+    scan = get_scan(req.scan_id)
+    if scan.get("voted"):
+        raise HTTPException(409, "Cannot edit a bill after voting.")
+    bill = scan["bill"]
+    if req.field == "total_amount":
+        dec = to_decimal(req.value)
+        if dec is None or dec < 0:
+            raise HTTPException(400, "Enter a valid amount.")
+        bill["total_amount"] = (
+            int(dec) if dec == dec.to_integral_value() else float(dec)
+        )
+    else:
+        if isinstance(req.value, bool) or not str(req.value).strip():
+            raise HTTPException(400, "Enter a due date.")
+        bill["due_date"] = str(req.value).strip()[:80]
+
+    scan["summary"] = build_summary(bill, scan["lang"])
+    scan["audio"].clear()
+    today = datetime.datetime.now(IST).date()
+    return {
+        "bill": bill,
+        "math": check_total(bill.get("charges"), bill.get("total_amount")),
+        "days_left": days_left(bill.get("due_date"), today),
+        "summary": scan["summary"],
+    }
 
 
 class Caught(BaseModel):

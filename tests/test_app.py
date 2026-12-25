@@ -306,3 +306,71 @@ def test_check_total(client):
     )
     assert res.status_code == 200
     assert res.json()["math"] == {"status": "match", "difference": 0}
+
+
+def test_correction_clears_audio(client):
+    scan = client.post(
+        "/api/scan",
+        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        data={"lang": "en-IN"},
+    ).json()
+    scan_id = scan["scan_id"]
+
+    s1 = client.post("/api/speak", json={"scan_id": scan_id, "label": "A"})
+    assert s1.status_code == 200
+    assert len(client.speak_calls) == 1
+
+    c1 = client.post(
+        "/api/correct",
+        json={"scan_id": scan_id, "field": "total_amount", "value": 1284},
+    )
+    assert c1.status_code == 200
+    body1 = c1.json()
+    assert body1["bill"]["total_amount"] == 1284
+    assert body1["math"]["status"] == "mismatch"
+    assert abs(body1["math"]["difference"]) == 50
+    assert main.scans[scan_id]["audio"] == {}
+
+    s2 = client.post("/api/speak", json={"scan_id": scan_id, "label": "A"})
+    assert s2.status_code == 200
+    assert len(client.speak_calls) == 2
+    assert "1284 rupees" in client.speak_calls[-1][0]
+
+    c2 = client.post(
+        "/api/correct",
+        json={"scan_id": scan_id, "field": "due_date", "value": "20 January 2027"},
+    )
+    assert c2.status_code == 200
+    assert c2.json()["bill"]["due_date"] == "20 January 2027"
+    assert main.scans[scan_id]["audio"] == {}
+
+
+def test_no_correction_after_vote(client):
+    scan = client.post(
+        "/api/scan",
+        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        data={"lang": "od-IN"},
+    ).json()
+    scan_id = scan["scan_id"]
+
+    vote = client.post(
+        "/api/feedback",
+        json={
+            "scan_id": scan_id,
+            "winner": "A",
+            "caught": {
+                "A": {"amount": True, "date": True, "names": True},
+                "B": {"amount": True, "date": False, "names": False},
+            },
+            "comment": "",
+            "share_script": False,
+        },
+    )
+    assert vote.status_code == 200
+
+    blocked = client.post(
+        "/api/correct",
+        json={"scan_id": scan_id, "field": "total_amount", "value": 999},
+    )
+    assert blocked.status_code == 409
+    assert main.scans[scan_id]["bill"]["total_amount"] == 1234

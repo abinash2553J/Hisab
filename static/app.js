@@ -7,6 +7,9 @@ const current = {
   clips: {},
   labLoadedScanId: null,
   voted: false,
+  zoomed: false,
+  edited: {},
+  notes: {},
 };
 
 const audioUi = (() => {
@@ -150,6 +153,13 @@ audioUi.player.addEventListener("ended", () => {
 audioUi.retryBtn.addEventListener("click", () => requestMainAudio());
 
 const stubMeta = (() => {
+  function makeBadge(id) {
+    const b = document.createElement("span");
+    b.id = id;
+    b.hidden = true;
+    return b;
+  }
+
   function makeBlock(idPrefix, labelText) {
     const wrap = document.createElement("div");
     wrap.id = `${idPrefix}-block`;
@@ -161,13 +171,73 @@ const stubMeta = (() => {
     const val = document.createElement("strong");
     val.id = idPrefix;
     val.className = "stub-late";
-    wrap.append(label, val);
-    return { wrap, val };
+    const badge = makeBadge(`${idPrefix}-badge`);
+    wrap.append(label, val, badge);
+    return { wrap, val, badge };
   }
+
   const period = makeBlock("stub-period", "Billing period");
   const units = makeBlock("stub-units", "Units");
+  const lateBadge = makeBadge("stub-late-badge");
+  $("stub-late-block")?.append(lateBadge);
   const bottom = $("stub-late-block")?.parentElement;
   if (bottom) bottom.append(period.wrap, units.wrap);
+
+  function makeEditor(field, inputType, placeholder) {
+    const row = document.createElement("div");
+    row.className = "stub-meta-actions";
+
+    const badge = makeBadge(`${field}-badge`);
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.id = `edit-${field}-btn`;
+    editBtn.className = "link-btn";
+    editBtn.textContent = "Edit";
+
+    row.append(badge, editBtn);
+
+    const form = document.createElement("form");
+    form.id = `edit-${field}-form`;
+    form.className = "inline-edit-form";
+    form.hidden = true;
+
+    const input = document.createElement("input");
+    input.id = `edit-${field}-input`;
+    input.type = inputType;
+    if (inputType === "number") {
+      input.step = "0.01";
+      input.min = "0";
+    } else {
+      input.maxLength = 80;
+    }
+    input.placeholder = placeholder;
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.className = "btn-primary btn-small";
+    saveBtn.textContent = "Save";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-secondary btn-small";
+    cancelBtn.textContent = "Cancel";
+
+    form.append(input, saveBtn, cancelBtn);
+    return { row, badge, editBtn, form, input, saveBtn, cancelBtn };
+  }
+
+  const amountEdit = makeEditor("total_amount", "number", "Amount in ₹");
+  const dueEdit = makeEditor("due_date", "text", "e.g. 15 January 2027");
+
+  const editStatus = document.createElement("p");
+  editStatus.id = "edit-status";
+  editStatus.className = "edit-status";
+  editStatus.setAttribute("role", "status");
+  editStatus.hidden = true;
+
+  $("stub-amount")?.parentElement?.append(amountEdit.row, amountEdit.form, editStatus);
+  $("stub-due")?.parentElement?.append(dueEdit.row, dueEdit.form);
 
   const mathNotice = document.createElement("p");
   mathNotice.id = "math-warning";
@@ -177,8 +247,162 @@ const stubMeta = (() => {
   const list = $("charges-list");
   if (list?.parentElement) list.parentElement.insertBefore(mathNotice, list);
 
-  return { period, units, mathNotice };
+  function wrapStage(imgId, boxId) {
+    const img = $(imgId);
+    const box = $(boxId);
+    const frame = img?.parentElement;
+    if (!frame) return null;
+    const stage = document.createElement("div");
+    stage.className = "bill-stage";
+    stage.append(img, box);
+    frame.append(stage);
+    return { frame, stage, box };
+  }
+
+  const mainLens = wrapStage("bill-img", "bill-box");
+  const dialogLens = wrapStage("dialog-img", "dialog-box");
+
+  function makeZoomBtn(id) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = id;
+    btn.className = "btn-secondary btn-small zoom-btn";
+    btn.textContent = "Zoom in";
+    btn.setAttribute("aria-pressed", "false");
+    btn.hidden = true;
+    return btn;
+  }
+
+  const zoomBtn = makeZoomBtn("zoom-btn");
+  const dialogZoomBtn = makeZoomBtn("dialog-zoom-btn");
+  $("bill-caption")?.parentElement?.append(zoomBtn);
+  $("dialog-close")?.parentElement?.insertBefore(dialogZoomBtn, $("dialog-close"));
+
+  return {
+    period,
+    units,
+    lateBadge,
+    amountEdit,
+    dueEdit,
+    editStatus,
+    mathNotice,
+    mainLens,
+    dialogLens,
+    zoomBtn,
+    dialogZoomBtn,
+  };
 })();
+
+function setFieldBadge(badgeEl, { edited = false, value = null, note = null }) {
+  if (!badgeEl) return;
+  if (edited) {
+    badgeEl.className = "badge-edited";
+    badgeEl.textContent = "Edited by you";
+    badgeEl.hidden = false;
+  } else if (value != null && value !== "" && note?.confidence != null && note.confidence < 0.7) {
+    badgeEl.className = "badge-unsure";
+    badgeEl.textContent = "Check on bill";
+    badgeEl.hidden = false;
+  } else {
+    badgeEl.textContent = "";
+    badgeEl.hidden = true;
+  }
+}
+
+function syncEditLock() {
+  const locked = current.voted || !current.scanId;
+  for (const ed of [stubMeta.amountEdit, stubMeta.dueEdit]) {
+    ed.editBtn.hidden = locked;
+    if (locked) ed.form.hidden = true;
+  }
+}
+
+function applyZoom(zoomed) {
+  current.zoomed = zoomed;
+  for (const btn of [stubMeta.zoomBtn, stubMeta.dialogZoomBtn]) {
+    btn.textContent = zoomed ? "Full bill" : "Zoom in";
+    btn.setAttribute("aria-pressed", String(zoomed));
+  }
+  for (const lens of [stubMeta.mainLens, stubMeta.dialogLens]) {
+    if (!lens) continue;
+    lens.stage.classList.toggle("is-zoomed", zoomed);
+    if (zoomed && !lens.box.hidden) {
+      requestAnimationFrame(() => {
+        lens.box.scrollIntoView({ block: "center", inline: "center" });
+      });
+    }
+  }
+}
+
+stubMeta.zoomBtn.addEventListener("click", () => applyZoom(!current.zoomed));
+stubMeta.dialogZoomBtn.addEventListener("click", () => applyZoom(!current.zoomed));
+
+function wireEditor(field, editor, getInitial) {
+  editor.editBtn.addEventListener("click", () => {
+    if (current.voted || !current.scanId) return;
+    stubMeta.editStatus.hidden = true;
+    editor.input.value = getInitial();
+    editor.form.hidden = false;
+    editor.input.focus();
+  });
+  editor.cancelBtn.addEventListener("click", () => {
+    editor.form.hidden = true;
+    stubMeta.editStatus.hidden = true;
+  });
+  editor.form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (current.voted || !current.scanId) return;
+    const scanId = current.scanId;
+    const reqNo = current.requestNo;
+    editor.saveBtn.disabled = true;
+    stubMeta.editStatus.hidden = true;
+
+    try {
+      const res = await fetch("/api/correct", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scan_id: scanId, field, value: editor.input.value }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (reqNo !== current.requestNo || scanId !== current.scanId) return;
+      if (!res.ok) {
+        stubMeta.editStatus.textContent = data.detail || "Could not save correction.";
+        stubMeta.editStatus.hidden = false;
+        return;
+      }
+
+      current.edited[field] = true;
+      current.clips = {};
+      current.labLoadedScanId = null;
+      stopAllAudio();
+      for (const id of ["lab-audio-a", "lab-audio-b"]) {
+        $(id).removeAttribute("src");
+        $(id).load();
+      }
+      editor.form.hidden = true;
+
+      updateStubAndMath(data.bill, data.days_left, data.math, data.summary);
+      requestMainAudio();
+      if ($("lab-details").open) loadVoiceLabClips();
+    } catch (err) {
+      if (reqNo !== current.requestNo || scanId !== current.scanId) return;
+      stubMeta.editStatus.textContent =
+        err instanceof TypeError
+          ? "Could not reach the server."
+          : err.message || "Could not save correction.";
+      stubMeta.editStatus.hidden = false;
+    } finally {
+      editor.saveBtn.disabled = false;
+    }
+  });
+}
+
+wireEditor("total_amount", stubMeta.amountEdit, () =>
+  $("stub-amount").dataset.raw ?? ""
+);
+wireEditor("due_date", stubMeta.dueEdit, () =>
+  $("stub-due").dataset.raw ?? ""
+);
 
 function stopAllAudio(except = null) {
   for (const el of [audioUi.player, $("lab-audio-a"), $("lab-audio-b")]) {
@@ -308,12 +532,16 @@ $("lab-form").addEventListener("submit", async (e) => {
     if (reqNo !== current.requestNo || scanId !== current.scanId) return;
     if (!res.ok) {
       if (res.status !== 409) submitBtn.disabled = false;
-      else current.voted = true;
+      else {
+        current.voted = true;
+        syncEditLock();
+      }
       $("lab-status").textContent = data.detail || "Could not save vote. Try again.";
       return;
     }
 
     current.voted = true;
+    syncEditLock();
     submitBtn.textContent = "Vote saved";
     $("lab-form")
       .querySelectorAll("input, textarea")
@@ -363,9 +591,15 @@ function formatCountdown(days) {
 
 function pickChargeNote(itemNote) {
   if (!itemNote) return null;
-  if (itemNote.amount?.sources?.length) return itemNote.amount;
-  if (itemNote.description?.sources?.length) return itemNote.description;
-  return itemNote.amount || itemNote.description || itemNote;
+  const a = itemNote.amount;
+  const d = itemNote.description;
+  const lowConf =
+    [a?.confidence, d?.confidence, itemNote.confidence].find((c) => c != null && c < 0.7) ??
+    a?.confidence ??
+    d?.confidence ??
+    itemNote.confidence;
+  const base = a?.sources?.length ? a : d?.sources?.length ? d : a || d || itemNote;
+  return lowConf != null ? { ...base, confidence: lowConf } : base;
 }
 
 function placeBox(boxEl, note) {
@@ -394,6 +628,10 @@ function showSource(note, rowElement) {
   const label = rowElement?.dataset.label || "Charge";
   const amount = rowElement?.dataset.amount || "Not found";
   const foundOnMain = placeBox($("bill-box"), note);
+  stubMeta.zoomBtn.hidden = !foundOnMain;
+  if (!foundOnMain && current.zoomed) applyZoom(false);
+  else if (foundOnMain && current.zoomed) applyZoom(true);
+
   $("bill-caption").textContent = foundOnMain
     ? `${label}: ${amount}`
     : `${label}: location not marked on this bill.`;
@@ -402,6 +640,7 @@ function showSource(note, rowElement) {
     $("dialog-label").textContent = label;
     $("dialog-amount").textContent = amount;
     const foundInDialog = placeBox($("dialog-box"), note);
+    stubMeta.dialogZoomBtn.hidden = !foundInDialog;
     const noteEl = $("dialog-note");
     noteEl.hidden = foundInDialog;
     noteEl.textContent = foundInDialog ? "" : "Location not marked on this bill.";
@@ -409,32 +648,33 @@ function showSource(note, rowElement) {
     if (!dialog.open) dialog.showModal();
     if (foundInDialog) {
       requestAnimationFrame(() => {
-        $("dialog-box").scrollIntoView({ block: "center" });
+        $("dialog-box").scrollIntoView({ block: "center", inline: "center" });
       });
     }
   }
 }
 
-function renderBill(data) {
-  const bill = data.bill || {};
-  const notes = data.notes || {};
-
-  $("bill-view").hidden = false;
-  $("bill-box").hidden = true;
-  $("bill-caption").textContent = "";
-  if ($("source-dialog").open) $("source-dialog").close();
-
-  stopMainAudio();
-  audioUi.section.hidden = true;
-  audioUi.summary.textContent = data.summary || "";
-  audioUi.summary.hidden = !data.summary;
-  resetVoiceLab(Boolean(data.voice_lab));
+function updateStubAndMath(bill, daysLeft, math, summary) {
+  const notes = current.notes || {};
 
   $("stub-provider").textContent = bill.provider || "Bill";
   $("stub-amount").textContent = formatAmount(bill.total_amount);
-  $("stub-due").textContent = formatPrinted(bill.due_date);
+  $("stub-amount").dataset.raw = bill.total_amount ?? "";
+  setFieldBadge(stubMeta.amountEdit.badge, {
+    edited: Boolean(current.edited.total_amount),
+    value: bill.total_amount,
+    note: notes.total_amount,
+  });
 
-  const countdown = formatCountdown(data.days_left);
+  $("stub-due").textContent = formatPrinted(bill.due_date);
+  $("stub-due").dataset.raw = bill.due_date ?? "";
+  setFieldBadge(stubMeta.dueEdit.badge, {
+    edited: Boolean(current.edited.due_date),
+    value: bill.due_date,
+    note: notes.due_date,
+  });
+
+  const countdown = formatCountdown(daysLeft);
   const pill = $("stub-countdown");
   if (countdown) {
     pill.textContent = countdown;
@@ -447,22 +687,26 @@ function renderBill(data) {
   const lateBlock = $("stub-late-block");
   if (bill.late_fee != null && bill.late_fee !== "") {
     $("stub-late").textContent = formatAmount(bill.late_fee);
+    setFieldBadge(stubMeta.lateBadge, { value: bill.late_fee, note: notes.late_fee });
     lateBlock.hidden = false;
   } else {
     $("stub-late").textContent = "";
+    stubMeta.lateBadge.hidden = true;
     lateBlock.hidden = true;
   }
 
   const hasPeriod = bill.billing_period != null && String(bill.billing_period).trim() !== "";
   stubMeta.period.val.textContent = hasPeriod ? String(bill.billing_period).trim() : "";
+  setFieldBadge(stubMeta.period.badge, { value: bill.billing_period, note: notes.billing_period });
   stubMeta.period.wrap.hidden = !hasPeriod;
 
   const hasUnits = bill.units_kwh != null && bill.units_kwh !== "";
   stubMeta.units.val.textContent = hasUnits ? `${bill.units_kwh} kWh` : "";
+  setFieldBadge(stubMeta.units.badge, { value: bill.units_kwh, note: notes.units_kwh });
   stubMeta.units.wrap.hidden = !hasUnits;
 
-  if (data.math?.status === "mismatch") {
-    const gap = data.math.difference != null ? Math.abs(Number(data.math.difference)) : 0;
+  if (math?.status === "mismatch") {
+    const gap = math.difference != null ? Math.abs(Number(math.difference)) : 0;
     stubMeta.mathNotice.textContent = gap
       ? `These lines don’t add up to the total (₹${gap} difference).`
       : "These lines don’t add up to the total.";
@@ -471,6 +715,36 @@ function renderBill(data) {
     stubMeta.mathNotice.textContent = "";
     stubMeta.mathNotice.hidden = true;
   }
+
+  if (summary !== undefined) {
+    audioUi.summary.textContent = summary || "";
+    audioUi.summary.hidden = !summary;
+  }
+}
+
+function renderBill(data) {
+  const bill = data.bill || {};
+  const notes = data.notes || {};
+  current.notes = notes;
+  current.edited = {};
+
+  $("bill-view").hidden = false;
+  $("bill-box").hidden = true;
+  $("bill-caption").textContent = "";
+  stubMeta.zoomBtn.hidden = true;
+  stubMeta.dialogZoomBtn.hidden = true;
+  applyZoom(false);
+  stubMeta.editStatus.hidden = true;
+  stubMeta.amountEdit.form.hidden = true;
+  stubMeta.dueEdit.form.hidden = true;
+  if ($("source-dialog").open) $("source-dialog").close();
+
+  stopMainAudio();
+  audioUi.section.hidden = true;
+  resetVoiceLab(Boolean(data.voice_lab));
+  syncEditLock();
+
+  updateStubAndMath(bill, data.days_left, data.math, data.summary);
 
   const list = $("charges-list");
   list.textContent = "";
@@ -487,7 +761,8 @@ function renderBill(data) {
   charges.forEach((ch, i) => {
     const isExtra = (ch.kind || "").toLowerCase() === "extra";
     const note = pickChargeNote(notes.charges?.[i]);
-    const unsure = ch.amount != null && note?.confidence != null && note.confidence < 0.7;
+    const hasValue = ch.amount != null || (ch.description != null && String(ch.description).trim() !== "");
+    const unsure = hasValue && note?.confidence != null && note.confidence < 0.7;
 
     const btn = document.createElement("button");
     btn.type = "button";
