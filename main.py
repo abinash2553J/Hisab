@@ -105,26 +105,68 @@ def post(path, body):
     return r.json()
 
 
-def summarise(b):
-    parts = [f"This is your bill from {b.get('provider') or 'your provider'}."]
-    total, due = b.get("total_amount"), b.get("due_date")
-    parts.append(
-        f"The total amount is {total} rupees."
-        if total is not None
-        else "I could not find the total amount."
-    )
-    parts.append(f"Pay it by {due}." if due else "I could not find the due date.")
-    if b.get("late_fee"):
-        parts.append(f"If you pay late, the extra fee is {b['late_fee']} rupees.")
-    extras = [
-        c for c in b.get("charges") or [] if (c.get("kind") or "").lower() == "extra"
+def segments(b: dict) -> list[dict]:
+    out = [
+        {
+            "field": "provider",
+            "text": f"This is your bill from {b.get('provider') or 'your provider'}.",
+        }
     ]
-    if extras:
-        items = ", ".join(
-            f"{c.get('description')}, {c.get('amount')} rupees" for c in extras[:4]
+    total, due = b.get("total_amount"), b.get("due_date")
+    out.append(
+        {
+            "field": "total_amount",
+            "text": (
+                f"The total amount is {total} rupees."
+                if total is not None
+                else "I could not find the total amount."
+            ),
+        }
+    )
+    out.append(
+        {
+            "field": "due_date",
+            "text": f"Pay it by {due}." if due else "I could not find the due date.",
+        }
+    )
+    if b.get("late_fee") is not None:
+        out.append(
+            {
+                "field": "late_fee",
+                "text": f"If you pay late, the extra fee is {b['late_fee']} rupees.",
+            }
         )
-        parts.append(f"Look carefully at these charges: {items}.")
-    return " ".join(parts)[:900]
+    if b.get("billing_period"):
+        out.append(
+            {
+                "field": "billing_period",
+                "text": f"The billing period is {b['billing_period']}.",
+            }
+        )
+    if b.get("units_kwh") is not None:
+        out.append(
+            {
+                "field": "units_kwh",
+                "text": f"You used {b['units_kwh']} units.",
+            }
+        )
+    shown = 0
+    for i, c in enumerate(b.get("charges") or []):
+        if (c.get("kind") or "").lower() == "extra":
+            out.append(
+                {
+                    "field": f"charges.{i}",
+                    "text": f"Look carefully at {c.get('description')}, {c.get('amount')} rupees.",
+                }
+            )
+            shown += 1
+            if shown >= 4:
+                break
+    return out
+
+
+def summarise(b):
+    return " ".join(s["text"] for s in segments(b))[:900]
 
 
 def chunks(text, limit=450):
@@ -169,20 +211,30 @@ def get_scan(scan_id: str):
     return scan
 
 
-def build_summary(bill: dict, lang: str) -> str:
-    summary = summarise(bill)
-    if lang != "en-IN":
-        summary = post(
-            "translate",
-            {
-                "input": summary,
-                "source_language_code": "en-IN",
-                "target_language_code": lang,
-                "model": "mayura:v1",
-                "mode": "formal",
-            },
-        )["translated_text"]
-    return summary
+def translate_text(text: str, lang: str) -> str:
+    return post(
+        "translate",
+        {
+            "input": text,
+            "source_language_code": "en-IN",
+            "target_language_code": lang,
+            "model": "mayura:v1",
+            "mode": "formal",
+        },
+    )["translated_text"]
+
+
+def build_segments(bill: dict, lang: str) -> list[dict]:
+    segs = segments(bill)
+    if lang == "en-IN" or not segs:
+        return segs
+    batched = translate_text("\n".join(s["text"] for s in segs), lang)
+    parts = [p.strip() for p in batched.splitlines() if p.strip()]
+    if len(parts) == len(segs):
+        return [{"field": s["field"], "text": t} for s, t in zip(segs, parts)]
+    return [
+        {"field": s["field"], "text": translate_text(s["text"], lang)} for s in segs
+    ]
 
 
 @app.get("/")
@@ -217,7 +269,8 @@ def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
     for k in ("units_kwh", "total_amount", "late_fee"):
         if bill.get(k) == "":
             bill[k] = None
-    summary = build_summary(bill, lang)
+    segs = build_segments(bill, lang)
+    summary = " ".join(s["text"] for s in segs)[:900]
 
     pool = list(TTS_MODELS[:2])
     random.shuffle(pool)
@@ -228,6 +281,7 @@ def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
     scans[scan_id] = {
         "bill": bill,
         "lang": lang,
+        "segments": segs,
         "summary": summary,
         "models": models,
         "audio": {},
@@ -236,6 +290,7 @@ def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
         "scan_id": scan_id,
         "bill": bill,
         "notes": res.annotations or {},
+        "segments": segs,
         "summary": summary,
         "days_left": days_left(bill.get("due_date"), today),
         "math": check_total(bill.get("charges"), bill.get("total_amount")),
@@ -246,6 +301,7 @@ def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
 class SpeakRequest(BaseModel):
     scan_id: str
     label: Literal["A", "B"]
+    segment: int | None = None
 
 
 @app.post("/api/speak")
@@ -254,9 +310,18 @@ def speak_clip(req: SpeakRequest):
     model = scan["models"].get(req.label)
     if not model:
         raise HTTPException(404, "Voice not available.")
-    if req.label not in scan["audio"]:
-        scan["audio"][req.label] = speak(scan["summary"], scan["lang"], model)
-    return {"audio": scan["audio"][req.label]}
+    segs = scan["segments"]
+    if req.segment is None:
+        key = req.label
+        text = " ".join(s["text"] for s in segs)[:900]
+    else:
+        if req.segment < 0 or req.segment >= len(segs):
+            raise HTTPException(404, "Segment not found.")
+        key = (req.label, req.segment)
+        text = segs[req.segment]["text"]
+    if key not in scan["audio"]:
+        scan["audio"][key] = speak(text, scan["lang"], model)
+    return {"audio": scan["audio"][key]}
 
 
 MAX_CORRECTIONS = 3
@@ -293,6 +358,7 @@ def correct(req: Correction):
             "bill": bill,
             "math": check_total(bill.get("charges"), bill.get("total_amount")),
             "days_left": days_left(bill.get("due_date"), today),
+            "segments": scan["segments"],
             "summary": scan["summary"],
             "changed": False,
         }
@@ -302,12 +368,14 @@ def correct(req: Correction):
 
     scan["corrections"] = scan.get("corrections", 0) + 1
     bill[req.field] = new_val
-    scan["summary"] = build_summary(bill, scan["lang"])
+    scan["segments"] = build_segments(bill, scan["lang"])
+    scan["summary"] = " ".join(s["text"] for s in scan["segments"])[:900]
     scan["audio"].clear()
     return {
         "bill": bill,
         "math": check_total(bill.get("charges"), bill.get("total_amount")),
         "days_left": days_left(bill.get("due_date"), today),
+        "segments": scan["segments"],
         "summary": scan["summary"],
         "changed": True,
     }

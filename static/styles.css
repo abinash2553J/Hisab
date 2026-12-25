@@ -279,6 +279,52 @@ select {
   overflow-wrap: anywhere;
 }
 
+.transcript-seg.is-speaking {
+  background: var(--accent-soft);
+  box-shadow: inset 0 -2px 0 var(--accent);
+  border-radius: 0.2rem;
+}
+
+.is-speaking:not(.transcript-seg) {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 0.35rem;
+  background: var(--accent-soft);
+}
+
+.glossary-details {
+  margin-top: 1.75rem;
+  border: 1.5px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--surface);
+}
+
+.glossary-details .lab-summary {
+  font-weight: 700;
+}
+
+.glossary-list {
+  margin: 0;
+  padding: 0.75rem 1.15rem 1.15rem;
+  border-top: 1px dashed var(--line);
+  display: grid;
+  gap: 0.25rem;
+}
+
+.glossary-list dt {
+  margin-top: 0.55rem;
+  font-weight: 700;
+}
+
+.glossary-list dt:first-child {
+  margin-top: 0;
+}
+
+.glossary-list dd {
+  margin: 0;
+  color: var(--muted);
+}
+
 /* Charges + Original Bill */
 .charges-layout {
   display: grid;

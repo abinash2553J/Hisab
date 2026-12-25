@@ -5,11 +5,79 @@ const current = {
   requestNo: 0,
   blobUrl: null,
   clips: {},
+  segments: [],
+  playState: { token: 0, playing: false, index: 0 },
   labLoadedScanId: null,
   voted: false,
   zoomed: false,
   edited: {},
   notes: {},
+};
+
+const GLOSSARY = {
+  "en-IN": {
+    heading: "Common bill terms",
+    items: [
+      [
+        "Fixed charge",
+        "Monthly base fee for keeping your connection active, charged even if you use zero units.",
+      ],
+      [
+        "Energy charge",
+        "Cost of the electricity units (kWh) you actually used during this billing period.",
+      ],
+      [
+        "Late fee",
+        "Extra penalty added if the bill is paid after the printed due date.",
+      ],
+      [
+        "Billing period",
+        "The dates or month whose usage is counted in this bill.",
+      ],
+    ],
+  },
+  "hi-IN": {
+    heading: "सामान्य बिल शब्द (Glossary)",
+    items: [
+      [
+        "फिक्स्ड चार्ज (स्थायी शुल्क)",
+        "कनेक्शन चालू रखने का मासिक तय शुल्क। बिजली कम या शून्य खर्च होने पर भी यह लगता है।",
+      ],
+      [
+        "एनर्जी चार्ज (बिजली खपत शुल्क)",
+        "इस बिलिंग अवधि में आपने जितनी यूनिट (kWh) बिजली इस्तेमाल की, उसका शुल्क।",
+      ],
+      [
+        "लेट फ़ीस (विलंब शुल्क)",
+        "अंतिम तारीख के बाद बिल जमा करने पर लगने वाला अतिरिक्त जुर्माना।",
+      ],
+      [
+        "बिलिंग अवधि",
+        "वह महीना या तारीख़ों की अवधि जिसके इस्तेमाल का हिसाब इस बिल में जुड़ा है।",
+      ],
+    ],
+  },
+  "od-IN": {
+    heading: "ସାଧାରଣ ବିଲ୍ ଶବ୍ଦ (Glossary)",
+    items: [
+      [
+        "ଫିକ୍ସଡ୍ ଚାର୍ଜ (ସ୍ଥାୟୀ ଶୁଳ୍କ)",
+        "ସଂଯୋଗ ଚାଲୁ ରଖିବା ପାଇଁ ମାସିକ ନିର୍ଦ୍ଧାରିତ ଶୁଳ୍କ। ଗୋଟିଏ ବି ୟୁନିଟ୍ ବ୍ୟବହାର ନ କଲେ ମଧ୍ୟ ଏହା ଦେବାକୁ ପଡ଼େ।",
+      ],
+      [
+        "ଏନର୍ଜି ଚାର୍ଜ (ବିଦ୍ୟୁତ୍ ବ୍ୟବହାର ଶୁଳ୍କ)",
+        "ଏହି ବିଲିଂ ଅବଧିରେ ଆପଣ ବ୍ୟବହାର କରିଥିବା ବିଦ୍ୟୁତ୍ ୟୁନିଟ୍ (kWh) ପାଇଁ ଶୁଳ୍କ।",
+      ],
+      [
+        "ଲେଟ୍ ଫି (ବିଳମ୍ବ ଶୁଳ୍କ)",
+        "ଦେୟ ତାରିଖ ପରେ ବିଲ୍ ପୈଠ କଲେ ଲାଗୁଥିବା ଅତିରିକ୍ତ ଜରିମାନା।",
+      ],
+      [
+        "ବିଲିଂ ଅବଧି",
+        "ଯେଉଁ ମାସ ବା ତାରିଖ ମଧ୍ୟରେ ହୋଇଥିବା ବ୍ୟବହାରର ହିସାବ ଏହି ବିଲ୍‌ରେ ଅଛି।",
+      ],
+    ],
+  },
 };
 
 const audioUi = (() => {
@@ -67,34 +135,71 @@ const audioUi = (() => {
   return { section, status, readyRow, playBtn, errorRow, errorMsg, retryBtn, summary, player };
 })();
 
+function getFieldTarget(field) {
+  if (!field) return null;
+  if (field === "provider") return $("stub-provider");
+  if (field === "total_amount") return $("stub-amount");
+  if (field === "due_date") return $("stub-due")?.parentElement || $("stub-due");
+  if (field === "late_fee") return $("stub-late-block");
+  if (field === "billing_period") return stubMeta.period.wrap;
+  if (field === "units_kwh") return stubMeta.units.wrap;
+  if (field.startsWith("charges.")) {
+    const idx = Number(field.split(".")[1]);
+    return $("charges-list")?.children?.[idx] || null;
+  }
+  return null;
+}
+
+function highlightSpeakingField(field) {
+  for (const el of document.querySelectorAll(".is-speaking")) {
+    el.classList.remove("is-speaking");
+  }
+  for (const span of audioUi.summary.children || []) {
+    if (span.classList) span.classList.toggle("is-speaking", Boolean(field && span.dataset?.field === field));
+  }
+  if (!field) return;
+  const target = getFieldTarget(field);
+  if (target) {
+    target.classList.add("is-speaking");
+    if (target.scrollIntoView) target.scrollIntoView({ block: "nearest" });
+  }
+}
+
 function stopMainAudio() {
+  current.playState.token++;
+  current.playState.playing = false;
+  current.playState.index = 0;
+  highlightSpeakingField(null);
   audioUi.player.pause();
   audioUi.player.removeAttribute("src");
   audioUi.player.load();
   audioUi.playBtn.textContent = "▶ Play explanation";
 }
 
-async function loadClip(label) {
+async function loadClip(label, segment = null) {
   const scanId = current.scanId;
   if (!scanId) throw new Error("Scan the bill again.");
-  if (current.clips[label]) return current.clips[label];
+  const key = segment == null ? label : `${label}:${segment}`;
+  if (current.clips[key]) return current.clips[key];
 
+  const payload =
+    segment == null ? { scan_id: scanId, label } : { scan_id: scanId, label, segment };
   const promise = (async () => {
     const res = await fetch("/api/speak", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scan_id: scanId, label }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || "Could not create the audio.");
     return `data:audio/wav;base64,${data.audio}`;
   })();
 
-  current.clips[label] = promise;
+  current.clips[key] = promise;
   try {
     return await promise;
   } catch (err) {
-    if (current.clips[label] === promise) delete current.clips[label];
+    if (current.clips[key] === promise) delete current.clips[key];
     throw err;
   }
 }
@@ -112,9 +217,10 @@ async function requestMainAudio() {
   audioUi.status.textContent = "Making the audio…";
 
   try {
-    const url = await loadClip("A");
+    const hasSegments = current.segments.length > 0;
+    const url = hasSegments ? await loadClip("A", 0) : await loadClip("A");
     if (reqNo !== current.requestNo || scanId !== current.scanId) return;
-    audioUi.player.src = url;
+    if (!hasSegments) audioUi.player.src = url;
     audioUi.status.hidden = true;
     audioUi.status.textContent = "";
     audioUi.readyRow.hidden = false;
@@ -130,7 +236,89 @@ async function requestMainAudio() {
   }
 }
 
+async function playListenAlong(startIndex) {
+  const token = ++current.playState.token;
+  const scanId = current.scanId;
+  const reqNo = current.requestNo;
+  current.playState.playing = true;
+  audioUi.errorRow.hidden = true;
+  audioUi.playBtn.textContent = "❚❚ Pause explanation";
+
+  const segs = current.segments;
+  for (let i = startIndex; i < segs.length; i++) {
+    if (token !== current.playState.token || scanId !== current.scanId || reqNo !== current.requestNo) {
+      return;
+    }
+    current.playState.index = i;
+    highlightSpeakingField(segs[i].field);
+
+    try {
+      const url = await loadClip("A", i);
+      if (token !== current.playState.token || scanId !== current.scanId || reqNo !== current.requestNo) {
+        return;
+      }
+      if (i + 1 < segs.length) {
+        loadClip("A", i + 1).catch(() => {});
+      }
+      if (audioUi.player.src !== url) {
+        audioUi.player.src = url;
+      }
+      await new Promise((resolve, reject) => {
+        const cleanup = () => {
+          audioUi.player.removeEventListener("ended", onEnd);
+          audioUi.player.removeEventListener("error", onErr);
+        };
+        const onEnd = () => {
+          cleanup();
+          resolve();
+        };
+        const onErr = () => {
+          cleanup();
+          reject(new Error("Could not play the audio."));
+        };
+        audioUi.player.addEventListener("ended", onEnd);
+        audioUi.player.addEventListener("error", onErr);
+        audioUi.player.play().catch((err) => {
+          cleanup();
+          reject(err);
+        });
+      });
+    } catch (err) {
+      if (token !== current.playState.token) return;
+      current.playState.playing = false;
+      highlightSpeakingField(null);
+      audioUi.playBtn.textContent = "▶ Play explanation";
+      audioUi.errorMsg.textContent =
+        err instanceof TypeError
+          ? "Could not reach the server for audio."
+          : err.message || "Could not play the audio.";
+      audioUi.errorRow.hidden = false;
+      return;
+    }
+  }
+
+  if (token !== current.playState.token) return;
+  current.playState.playing = false;
+  current.playState.index = 0;
+  audioUi.player.removeAttribute("src");
+  highlightSpeakingField(null);
+  audioUi.playBtn.textContent = "▶ Play explanation";
+}
+
 audioUi.playBtn.addEventListener("click", () => {
+  if (current.segments.length > 0) {
+    if (current.playState.playing) {
+      current.playState.token++;
+      current.playState.playing = false;
+      audioUi.player.pause();
+      audioUi.playBtn.textContent = "▶ Play explanation";
+    } else {
+      stopAllAudio(audioUi.player);
+      playListenAlong(current.playState.index);
+    }
+    return;
+  }
+
   if (audioUi.player.paused) {
     audioUi.player.play().catch(() => {
       audioUi.errorMsg.textContent = "Could not play the audio.";
@@ -144,11 +332,15 @@ audioUi.player.addEventListener("play", () => {
   audioUi.playBtn.textContent = "❚❚ Pause explanation";
 });
 audioUi.player.addEventListener("pause", () => {
-  audioUi.playBtn.textContent = "▶ Play explanation";
+  if (!current.playState.playing) {
+    audioUi.playBtn.textContent = "▶ Play explanation";
+  }
 });
 audioUi.player.addEventListener("ended", () => {
-  audioUi.player.currentTime = 0;
-  audioUi.playBtn.textContent = "▶ Play explanation";
+  if (current.segments.length === 0) {
+    audioUi.player.currentTime = 0;
+    audioUi.playBtn.textContent = "▶ Play explanation";
+  }
 });
 audioUi.retryBtn.addEventListener("click", () => requestMainAudio());
 
@@ -278,6 +470,19 @@ const stubMeta = (() => {
   $("bill-caption")?.parentElement?.append(zoomBtn);
   $("dialog-close")?.parentElement?.insertBefore(dialogZoomBtn, $("dialog-close"));
 
+  const glossaryDetails = document.createElement("details");
+  glossaryDetails.id = "glossary-details";
+  glossaryDetails.className = "glossary-details";
+  const glossarySummary = document.createElement("summary");
+  glossarySummary.id = "glossary-heading";
+  glossarySummary.className = "lab-summary";
+  const glossaryList = document.createElement("dl");
+  glossaryList.id = "glossary-list";
+  glossaryList.className = "glossary-list";
+  glossaryDetails.append(glossarySummary, glossaryList);
+  const voiceLab = $("voice-lab");
+  if (voiceLab?.parentElement) voiceLab.parentElement.insertBefore(glossaryDetails, voiceLab);
+
   return {
     period,
     units,
@@ -290,8 +495,26 @@ const stubMeta = (() => {
     dialogLens,
     zoomBtn,
     dialogZoomBtn,
+    glossarySummary,
+    glossaryList,
   };
 })();
+
+function renderGlossary(lang) {
+  const entry = GLOSSARY[lang] || GLOSSARY["en-IN"];
+  stubMeta.glossarySummary.textContent = entry.heading;
+  stubMeta.glossaryList.textContent = "";
+  for (const [term, desc] of entry.items) {
+    const dt = document.createElement("dt");
+    dt.textContent = term;
+    const dd = document.createElement("dd");
+    dd.textContent = desc;
+    stubMeta.glossaryList.append(dt, dd);
+  }
+}
+
+renderGlossary($("lang")?.value || "od-IN");
+$("lang")?.addEventListener("change", () => renderGlossary($("lang").value));
 
 function setFieldBadge(badgeEl, { edited = false, value = null, note = null }) {
   if (!badgeEl) return;
@@ -377,13 +600,15 @@ function wireEditor(field, editor, getInitial) {
       current.edited[field] = true;
       current.clips = {};
       current.labLoadedScanId = null;
+      stopMainAudio();
       stopAllAudio();
       for (const id of ["lab-audio-a", "lab-audio-b"]) {
         $(id).removeAttribute("src");
         $(id).load();
       }
 
-      updateStubAndMath(data.bill, data.days_left, data.math, data.summary);
+      if (Array.isArray(data.segments)) current.segments = data.segments;
+      updateStubAndMath(data.bill, data.days_left, data.math, data.summary, current.segments);
       requestMainAudio();
       if ($("lab-details").open) loadVoiceLabClips();
     } catch (err) {
@@ -407,6 +632,12 @@ wireEditor("due_date", stubMeta.dueEdit, () =>
 );
 
 function stopAllAudio(except = null) {
+  if (except !== audioUi.player && current.playState.playing) {
+    current.playState.token++;
+    current.playState.playing = false;
+    highlightSpeakingField(null);
+    audioUi.playBtn.textContent = "▶ Play explanation";
+  }
   for (const el of [audioUi.player, $("lab-audio-a"), $("lab-audio-b")]) {
     if (el && el !== except && !el.paused) el.pause();
   }
@@ -656,7 +887,24 @@ function showSource(note, rowElement) {
   }
 }
 
-function updateStubAndMath(bill, daysLeft, math, summary) {
+function renderTranscript(summary, segs) {
+  audioUi.summary.textContent = "";
+  if (Array.isArray(segs) && segs.length > 0) {
+    segs.forEach((seg, idx) => {
+      const span = document.createElement("span");
+      span.className = "transcript-seg";
+      span.dataset.field = seg.field;
+      span.textContent = (idx > 0 ? " " : "") + seg.text;
+      audioUi.summary.append(span);
+    });
+    audioUi.summary.hidden = false;
+  } else {
+    audioUi.summary.textContent = summary || "";
+    audioUi.summary.hidden = !summary;
+  }
+}
+
+function updateStubAndMath(bill, daysLeft, math, summary, segs) {
   const notes = current.notes || {};
 
   $("stub-provider").textContent = bill.provider || "Bill";
@@ -718,9 +966,8 @@ function updateStubAndMath(bill, daysLeft, math, summary) {
     stubMeta.mathNotice.hidden = true;
   }
 
-  if (summary !== undefined) {
-    audioUi.summary.textContent = summary || "";
-    audioUi.summary.hidden = !summary;
+  if (summary !== undefined || segs !== undefined) {
+    renderTranscript(summary, segs);
   }
 }
 
@@ -729,6 +976,8 @@ function renderBill(data) {
   const notes = data.notes || {};
   current.notes = notes;
   current.edited = {};
+  current.segments = Array.isArray(data.segments) ? data.segments : [];
+  renderGlossary($("lang")?.value || "od-IN");
 
   $("bill-view").hidden = false;
   $("bill-box").hidden = true;
@@ -746,7 +995,7 @@ function renderBill(data) {
   resetVoiceLab(Boolean(data.voice_lab));
   syncEditLock();
 
-  updateStubAndMath(bill, data.days_left, data.math, data.summary);
+  updateStubAndMath(bill, data.days_left, data.math, data.summary, current.segments);
 
   const list = $("charges-list");
   list.textContent = "";
@@ -773,6 +1022,7 @@ function renderBill(data) {
     const amountText = formatAmount(ch.amount);
     btn.dataset.label = labelText;
     btn.dataset.amount = amountText;
+    btn.dataset.field = `charges.${i}`;
 
     const left = document.createElement("span");
     left.className = "charge-left";

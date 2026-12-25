@@ -418,3 +418,63 @@ def test_correction_limit_and_unchanged_noop(client):
     )
     assert over.status_code == 429
     assert main.scans[scan_id]["bill"]["total_amount"] == 1270
+
+
+def test_segments_follow_bill_order(client):
+    segs = main.segments(SAMPLE_BILL)
+    assert [s["field"] for s in segs] == [
+        "provider",
+        "total_amount",
+        "due_date",
+        "late_fee",
+        "billing_period",
+        "units_kwh",
+        "charges.3",
+        "charges.4",
+        "charges.5",
+    ]
+
+    r = client.post(
+        "/api/scan",
+        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        data={"lang": "en-IN"},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["segments"] == segs
+    assert body["summary"] == " ".join(s["text"] for s in segs)[:900]
+
+    # Voice Lab full clip uses the exact same segments joined in order
+    full = client.post("/api/speak", json={"scan_id": body["scan_id"], "label": "A"})
+    assert full.status_code == 200
+    assert client.speak_calls[-1][0] == " ".join(s["text"] for s in segs)[:900]
+
+
+def test_segment_audio_is_cached(client):
+    scan = client.post(
+        "/api/scan",
+        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        data={"lang": "en-IN"},
+    ).json()
+    scan_id = scan["scan_id"]
+
+    r1 = client.post(
+        "/api/speak",
+        json={"scan_id": scan_id, "label": "A", "segment": 1},
+    )
+    assert r1.status_code == 200
+    assert len(client.speak_calls) == 1
+    assert client.speak_calls[0][0] == scan["segments"][1]["text"]
+
+    r2 = client.post(
+        "/api/speak",
+        json={"scan_id": scan_id, "label": "A", "segment": 1},
+    )
+    assert r2.status_code == 200
+    assert len(client.speak_calls) == 1
+
+    out_of_range = client.post(
+        "/api/speak",
+        json={"scan_id": scan_id, "label": "A", "segment": 99},
+    )
+    assert out_of_range.status_code == 404
