@@ -1,0 +1,6 @@
+fastapi
+uvicorn
+python-multipart
+sarvamai
+httpx
+dotenv

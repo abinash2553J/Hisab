@@ -1,0 +1,143 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fine Print</title>
+<style>
+    body {
+        font: 17px/1.5 system-ui, sans-serif;
+        max-width: 34rem;
+        margin: auto;
+        padding: 1rem;
+        background: #fff;
+        color: #14233b
+    }
+
+    h1 {
+        font: 2rem Georgia, serif;
+        margin: 0 0 .5rem
+    }
+
+    select,
+    input,
+    button {
+        font: inherit;
+        margin: .25rem 0;
+        max-width: 100%
+    }
+
+    .row {
+        display: flex;
+        justify-content: space-between;
+        gap: 1rem;
+        width: 100%;
+        padding: .7rem 0;
+        border: 0;
+        border-bottom: 1px dashed #9aa7bd;
+        background: none;
+        color: inherit;
+        text-align: left
+    }
+
+    .extra {
+        background: #fff1a8
+    }
+
+    #wrap {
+        position: relative
+    }
+
+    #wrap img {
+        width: 100%;
+        display: block
+    }
+
+    #box {
+        position: absolute;
+        border: 3px solid #d6204b;
+        display: none
+    }
+
+    audio {
+        width: 100%
+    }
+</style>
+<h1>Fine Print</h1>
+<p>Take a photo of a bill and hear what you owe.</p>
+<select id="lang">
+    <option value="od-IN">ଓଡ଼ିଆ</option>
+    <option value="hi-IN">हिन्दी</option>
+    <option value="en-IN">English</option>
+</select>
+<input id="file" type="file" accept="image/*">
+<p id="status" role="status"></p>
+<audio id="audio" controls hidden></audio>
+<p id="summary"></p>
+<div id="rows"></div>
+<div id="wrap"><img id="img" alt="">
+    <div id="box"></div>
+</div>
+<script>
+    const $ = id => document.getElementById(id);
+
+    function show(note) {
+        const s = note?.sources?.[0], b = s?.bbox_norm || s?.region_norm;
+        if (!b) { $("box").style.display = "none"; return; }
+        Object.assign($("box").style, {
+            display: "block",
+            left: b[0] * 100 + "%", top: b[1] * 100 + "%",
+            width: (b[2] - b[0]) * 100 + "%", height: (b[3] - b[1]) * 100 + "%"
+        });
+        $("box").scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+
+    function row(label, value, note, extra) {
+        const el = document.createElement("button");
+        el.className = "row" + (extra ? " extra" : "");
+        const left = document.createElement("span"), right = document.createElement("strong");
+        const unsure = value != null && note?.confidence < 0.7;
+        left.textContent = label + (unsure ? " (check on bill)" : "");
+        right.textContent = value ?? "Not found";
+        el.append(left, right);
+        el.onclick = () => show(note);
+        $("rows").append(el);
+    }
+
+    $("file").onchange = async () => {
+        const f = $("file").files[0];
+        if (!f) return;
+        $("status").textContent = "Reading your bill. This can take a minute.";
+        $("rows").textContent = $("summary").textContent = "";
+        $("box").style.display = "none";
+        $("audio").hidden = true;
+        try {
+            // Redraw so rotation matches what Sarvam sees, and shrink large photos
+            const bmp = await createImageBitmap(f, { imageOrientation: "from-image" });
+            const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+            const c = document.createElement("canvas");
+            c.width = bmp.width * k; c.height = bmp.height * k;
+            c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+            const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.9));
+            $("img").src = URL.createObjectURL(blob);
+
+            const form = new FormData();
+            form.append("file", blob, "bill.jpg");
+            form.append("lang", $("lang").value);
+            const res = await fetch("/api/scan", { method: "POST", body: form });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail);
+
+            const { bill, notes } = data;
+            row("Pay by", bill.due_date, notes.due_date);
+            row("Total (₹)", bill.total_amount, notes.total_amount);
+            row("Late fee (₹)", bill.late_fee, notes.late_fee);
+            (bill.charges || []).forEach((ch, i) => row(ch.description, ch.amount,
+                notes.charges?.[i]?.amount, ch.kind?.toLowerCase() === "extra"));
+            $("summary").textContent = data.summary;
+            $("audio").src = "data:audio/wav;base64," + data.audio;
+            $("audio").hidden = false;
+            $("status").textContent = "Yellow rows are worth checking.";
+        } catch (e) {
+            $("status").textContent = e.message || "Something went wrong. Try again.";
+        }
+    };
+</script>
