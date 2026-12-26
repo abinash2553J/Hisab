@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-dev.txt
+
+      - name: Syntax and import verification
+        env:
+          SARVAM_API_KEY: "ci-mock-key"
+        run: |
+          python -m py_compile main.py billing.py services/*.py
+          python -c "import main, billing, services.bill_calculator, services.bill_extractor, services.upload_validator, services.audio_utils, services.storage, services.config"
+
+      - name: Run unit and integration test suite
+        env:
+          SARVAM_API_KEY: "ci-mock-key"
+        run: python -m pytest -q
+
+      - name: Frontend route and asset smoke check
+        env:
+          SARVAM_API_KEY: "ci-mock-key"
+        run: |
+          python -c "from fastapi.testclient import TestClient; import main; c = TestClient(main.app); assert all(c.get(p).status_code == 200 for p in ('/', '/app', '/static/app.js', '/static/styles.css', '/static/design-tokens.css', '/static/landing.js', '/static/share.js'))"

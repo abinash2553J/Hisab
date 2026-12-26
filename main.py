@@ -8,15 +8,24 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sarvamai import SarvamAI
-from billing import check_total, compare_bills, days_left, to_decimal, verify_bill
+from billing import (
+    check_total,
+    compare_bills,
+    days_left,
+    parse_unambiguous_date,
+    to_decimal,
+    verify_bill,
+)
 from services.audio_utils import AudioValidationError, combine_wav_chunks
 from services.bill_extractor import (
     assess_confidence,
     build_summary_segments,
     confidence_tier,
+    evaluate_reconciliation,
     interpret_usage,
     normalize_bill,
 )
+from services.config import ConfigError, DEFAULT_MODELS, load_settings, parse_tts_models
 from services.storage import (
     DuplicateVoteError,
     EvaluationNotFoundError,
@@ -28,28 +37,22 @@ from services.storage import (
     init_db,
     list_votes,
     record_vote,
-    update_evaluation_summary,
+    scrub_jsonl_script,
+    update_evaluation_state,
 )
 from services.upload_validator import MAX_UPLOAD_BYTES, UploadValidationError, validate_upload_bytes
 
 ROOT = Path(__file__).parent
-LOG = ROOT / "results.jsonl"
-DB_PATH = Path(os.getenv("HISAB_DB_PATH", str(ROOT / "hisab.db")))
 STATIC_DIR = ROOT / "static"
+LOG = ROOT / "results.jsonl"
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
-load_dotenv(ROOT / ".env")
-KEY = os.getenv("SARVAM_API_KEY", "")
-ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")
-MODELS = [
-    "bulbul:v4-flash",
-    "bulbul:v4-pro",
-]
-TTS_MODELS = [
-    m.strip()
-    for m in (os.getenv("TTS_MODELS") or ",".join(MODELS)).split(",")
-    if m.strip()
-]
+MODELS = list(DEFAULT_MODELS)
+_SETTINGS = load_settings(ROOT, apply_dotenv_to_process=True)
+DB_PATH = _SETTINGS["db_path"]
+KEY = _SETTINGS["sarvam_api_key"]
+ADMIN_TOKEN = _SETTINGS["admin_token"]
+TTS_MODELS = _SETTINGS["tts_models"]
 client = SarvamAI(api_subscription_key=KEY)
 app = FastAPI()
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -108,10 +111,10 @@ def resolve_speaker(lang: str, model: str) -> str | None:
     if lang == "od-IN" and isinstance(speaker, str) and "_hi_" in speaker:
         raise ValueError(f"Hindi persona {speaker!r} cannot be assigned to Odia.")
     return speaker
-DAILY_LIMIT = int(os.getenv("DAILY_LIMIT", "15"))
-PER_IP_DAILY_LIMIT = int(os.getenv("PER_IP_DAILY_LIMIT", str(DAILY_LIMIT)))
-GLOBAL_DAILY_LIMIT = int(os.getenv("GLOBAL_DAILY_LIMIT", "50"))
-FEEDBACK_HOURLY_LIMIT = int(os.getenv("FEEDBACK_HOURLY_LIMIT", "20"))
+DAILY_LIMIT = _SETTINGS["daily_limit"]
+PER_IP_DAILY_LIMIT = _SETTINGS["per_ip_daily_limit"]
+GLOBAL_DAILY_LIMIT = _SETTINGS["global_daily_limit"]
+FEEDBACK_HOURLY_LIMIT = _SETTINGS["feedback_hourly_limit"]
 MAX_SCANS = 50
 used = {}
 # shortcut: in-memory 50-scan cache holds audio/annotations; evaluation IDs & votes persist in SQLite
@@ -424,6 +427,62 @@ def build_segments(
     ]
 
 
+def build_segments_resilient(
+    bill: dict,
+    output_lang: str,
+    document_lang: str = "en-IN",
+    math: dict | None = None,
+    confidence: dict | None = None,
+) -> tuple[list[dict], dict]:
+    base_segs = segments(bill, math=math, confidence=confidence)
+    if not base_segs:
+        return base_segs, {
+            "status": "not_required",
+            "requested_language": output_lang,
+            "effective_language": output_lang,
+            "fallback": False,
+            "warning": None,
+        }
+    combined = "\n".join(s["text"] for s in base_segs)
+    has_indic = bool(_INDIC_SCRIPT_RE.search(combined))
+    if output_lang == "en-IN" and not has_indic:
+        return base_segs, {
+            "status": "not_required",
+            "requested_language": "en-IN",
+            "effective_language": "en-IN",
+            "fallback": False,
+            "warning": None,
+        }
+
+    try:
+        translated_segs = build_segments(
+            bill, output_lang, document_lang, math=math, confidence=confidence
+        )
+        return translated_segs, {
+            "status": "translated",
+            "requested_language": output_lang,
+            "effective_language": output_lang,
+            "fallback": False,
+            "warning": None,
+        }
+    except Exception as exc:
+        # Log only safe metadata, never bill text or upstream error payloads.
+        status_code = getattr(exc, "status_code", None)
+        print("translation_fallback", output_lang, document_lang, type(exc).__name__, status_code)
+        fallback_lang = "en-IN"
+        warn_msg = (
+            f"Translation to {output_lang} is temporarily unavailable. "
+            "Showing an English (en-IN) fallback summary; audio uses the English voice configuration."
+        )
+        return base_segs, {
+            "status": "fallback",
+            "requested_language": output_lang,
+            "effective_language": fallback_lang,
+            "fallback": True,
+            "warning": warn_msg,
+        }
+
+
 @app.get("/")
 def home():
     return FileResponse(STATIC_DIR / "landing.html")
@@ -487,17 +546,26 @@ def scan(
     )
     annotations = res.annotations or {}
     bill = normalize_bill(res.result)
-    math_res = verify_bill(bill)
+    raw_math = verify_bill(bill)
     conf_res = assess_confidence(bill, annotations)
+    reconciliation = evaluate_reconciliation(bill, raw_math, conf_res)
+    math_res = {
+        **raw_math,
+        "display_status": reconciliation["display_status"],
+        "confidence_review": reconciliation["confidence_review"],
+    }
     usage_res = interpret_usage(bill)
-    segs = build_segments(
+    segs, translation_info = build_segments_resilient(
         bill, out_lang, document_language, math=math_res, confidence=conf_res
     )
+    effective_lang = translation_info["effective_language"]
+    translation_ok = not translation_info["fallback"]
     summary = " ".join(s["text"] for s in segs)[:900]
 
-    valid_models = [m for m in TTS_MODELS if m in MODELS]
-    if not valid_models:
-        raise HTTPException(500, "No valid TTS models configured.")
+    try:
+        valid_models = parse_tts_models(",".join(TTS_MODELS), MODELS)
+    except ConfigError as exc:
+        raise HTTPException(500, str(exc))
     pool = list(valid_models[:2])
     random.shuffle(pool)
     models = dict(zip(("A", "B"), pool))
@@ -515,7 +583,7 @@ def scan(
             doc_lang=document_language,
             models=models,
             voices=voices_map,
-            summary=summary,
+            translation_ok=translation_ok,
         )
     except StorageError as exc:
         print("storage_error", type(exc).__name__)
@@ -527,7 +595,10 @@ def scan(
         "bill": bill,
         "notes": annotations,
         "confidence": conf_res,
+        "reconciliation": reconciliation,
         "lang": out_lang,
+        "effective_lang": effective_lang,
+        "translation": translation_info,
         "document_language": document_language,
         "segments": segs,
         "summary": summary,
@@ -543,23 +614,26 @@ def scan(
         "segments": segs,
         "summary": summary,
         "output_language": out_lang,
+        "effective_language": effective_lang,
+        "translation": translation_info,
         "document_language": document_language,
         "days_left": days_left(bill.get("due_date"), today),
         "math": math_res,
-        "voice_lab": len(models) > 1,
+        "reconciliation": reconciliation,
+        "voice_lab": len(models) > 1 and translation_ok,
     }
 
 
 @app.delete("/api/scan/{scan_id}")
 def delete_scan(scan_id: str):
-    in_mem = scans.pop(scan_id, None) is not None
-    in_db = False
     try:
         in_db = delete_evaluation(DB_PATH, scan_id)
+        in_log = scrub_jsonl_script(LOG, scan_id)
     except StorageError as exc:
         print("storage_error", type(exc).__name__)
         raise HTTPException(503, "Storage is temporarily unavailable. Please try again.")
-    if not in_mem and not in_db:
+    in_mem = scans.pop(scan_id, None) is not None
+    if not in_mem and not in_db and not in_log:
         raise HTTPException(404, "Scan the bill again.")
     return {"deleted": True}
 
@@ -590,23 +664,37 @@ class VoicesRequest(BaseModel):
 @app.post("/api/voices")
 def speak_voices(req: VoicesRequest):
     scan = get_scan(req.scan_id)
+    tts_lang = scan.get("effective_lang") or scan["lang"]
+    is_fallback = bool((scan.get("translation") or {}).get("fallback"))
     text = " ".join(s["text"] for s in scan["segments"])[:900]
     voices = {}
     for label, model in scan["models"].items():
         if label in scan["audio"]:
-            voices[label] = {"status": "success", "audio": scan["audio"][label]}
+            voices[label] = {
+                "status": "success",
+                "audio": scan["audio"][label],
+                "language": tts_lang,
+                "fallback": is_fallback,
+            }
             continue
-        res = speak_model(text, scan["lang"], model)
+        res = speak_model(text, tts_lang, model)
         if res["status"] == "success":
             scan["audio"][label] = res["audio"]
-            voices[label] = {"status": "success", "audio": res["audio"]}
+            voices[label] = {
+                "status": "success",
+                "audio": res["audio"],
+                "language": tts_lang,
+                "fallback": is_fallback,
+            }
         else:
             voices[label] = {
                 "status": "failed",
                 "audio": None,
                 "error": res["error"],
+                "language": tts_lang,
+                "fallback": is_fallback,
             }
-    return {"voices": voices}
+    return {"voices": voices, "language": tts_lang, "fallback": is_fallback}
 
 
 @app.post("/api/speak")
@@ -615,6 +703,7 @@ def speak_clip(req: SpeakRequest):
     model = scan["models"].get(req.label)
     if not model:
         raise HTTPException(404, "Voice not available.")
+    tts_lang = scan.get("effective_lang") or scan["lang"]
     segs = scan["segments"]
     if req.segment is None:
         key = req.label
@@ -625,11 +714,73 @@ def speak_clip(req: SpeakRequest):
         key = (req.label, req.segment)
         text = segs[req.segment]["text"]
     if key not in scan["audio"]:
-        res = speak_model(text, scan["lang"], model)
+        res = speak_model(text, tts_lang, model)
         if res["status"] != "success":
             raise HTTPException(502, res["error"])
         scan["audio"][key] = res["audio"]
     return {"audio": scan["audio"][key]}
+
+
+class TranslateRetryRequest(BaseModel):
+    scan_id: str
+
+
+@app.post("/api/translate-retry")
+def retry_translation(req: TranslateRetryRequest):
+    scan = get_scan(req.scan_id)
+    try:
+        ev = get_evaluation(DB_PATH, req.scan_id)
+    except StorageError as exc:
+        print("storage_error", type(exc).__name__)
+        raise HTTPException(503, "Storage is temporarily unavailable. Please try again.")
+    if scan.get("voted") or (ev and int(ev.get("voted", 0)) != 0):
+        raise HTTPException(409, "Cannot re-translate a bill after voting.")
+
+    out_lang = scan["lang"]
+    doc_lang = scan.get("document_language", "en-IN")
+    raw_math = verify_bill(scan["bill"])
+    rec = scan.get("reconciliation") or evaluate_reconciliation(
+        scan["bill"], raw_math, scan.get("confidence"), set(scan.get("edited_fields") or ())
+    )
+    math_res = {
+        **raw_math,
+        "display_status": rec["display_status"],
+        "confidence_review": rec["confidence_review"],
+    }
+    new_segs = build_segments(
+        scan["bill"], out_lang, doc_lang, math=math_res, confidence=scan.get("confidence")
+    )
+    new_summary = " ".join(s["text"] for s in new_segs)[:900]
+    translation_info = {
+        "status": "translated",
+        "requested_language": out_lang,
+        "effective_language": out_lang,
+        "fallback": False,
+        "warning": None,
+    }
+    try:
+        update_evaluation_state(
+            DB_PATH,
+            req.scan_id,
+            translation_ok=True,
+        )
+    except StorageError as exc:
+        print("storage_error", type(exc).__name__)
+        raise HTTPException(503, "Storage is temporarily unavailable. Please try again.")
+
+    scan["segments"] = new_segs
+    scan["summary"] = new_summary
+    scan["effective_lang"] = out_lang
+    scan["translation"] = translation_info
+    scan["audio"].clear()
+    return {
+        "segments": new_segs,
+        "summary": new_summary,
+        "output_language": out_lang,
+        "effective_language": out_lang,
+        "translation": translation_info,
+        "voice_lab": len(scan["models"]) > 1,
+    }
 
 
 MAX_CORRECTIONS = 3
@@ -644,17 +795,18 @@ class Correction(BaseModel):
 @app.post("/api/correct")
 def correct(req: Correction):
     scan = get_scan(req.scan_id)
-    ev = None
     try:
         ev = get_evaluation(DB_PATH, req.scan_id)
-    except StorageError:
-        pass
+    except StorageError as exc:
+        print("storage_error", type(exc).__name__)
+        raise HTTPException(503, "Storage is temporarily unavailable. Please try again.")
     if scan.get("voted") or (ev and int(ev.get("voted", 0)) != 0):
         raise HTTPException(409, "Cannot edit a bill after voting.")
+
     bill = scan["bill"]
     if req.field == "total_amount":
         dec = to_decimal(req.value)
-        if dec is None or dec < 0:
+        if dec is None or dec < 0 or dec > 100_000_000:
             raise HTTPException(400, "Enter a valid amount.")
         old_dec = to_decimal(bill.get("total_amount"))
         unchanged = old_dec is not None and old_dec == dec
@@ -662,57 +814,119 @@ def correct(req: Correction):
     else:
         if isinstance(req.value, bool) or not str(req.value).strip():
             raise HTTPException(400, "Enter a due date.")
-        new_val = str(req.value).strip()[:80]
+        candidate_due = str(req.value).strip()[:80]
+        if parse_unambiguous_date(candidate_due) is None:
+            raise HTTPException(
+                400,
+                "Enter a clear due date with month name or ISO format (e.g. 15 January 2027 or 2027-01-15).",
+            )
+        new_val = candidate_due
         unchanged = bill.get("due_date") == new_val
 
     today = datetime.datetime.now(IST).date()
     if unchanged:
+        raw_same = verify_bill(bill)
+        rec_same = evaluate_reconciliation(
+            bill, raw_same, scan.get("confidence"), set(scan.get("edited_fields") or ())
+        )
+        math_same = {
+            **raw_same,
+            "display_status": rec_same["display_status"],
+            "confidence_review": rec_same["confidence_review"],
+        }
         return {
             "bill": bill,
-            "math": verify_bill(bill),
+            "math": math_same,
+            "reconciliation": rec_same,
             "days_left": days_left(bill.get("due_date"), today),
             "segments": scan["segments"],
             "summary": scan["summary"],
+            "effective_language": scan.get("effective_lang") or scan["lang"],
+            "translation": scan.get("translation"),
+            "voice_lab": len(scan["models"]) > 1
+            and not bool((scan.get("translation") or {}).get("fallback")),
             "changed": False,
         }
 
     if scan.get("corrections", 0) >= MAX_CORRECTIONS:
         raise HTTPException(429, "Correction limit reached for this bill.")
 
-    scan["corrections"] = scan.get("corrections", 0) + 1
-    bill[req.field] = new_val
-    math_res = verify_bill(bill)
-    conf_res = dict(scan.get("confidence") or {})
-    if "fields" in conf_res and req.field in conf_res["fields"]:
-        conf_res["fields"] = {
-            **conf_res["fields"],
-            req.field: {"tier": "high", "score": 1.0, "has_source": conf_res["fields"][req.field].get("has_source", False)},
+    candidate_bill = {
+        **bill,
+        "charges": [dict(c) for c in (bill.get("charges") or [])],
+        req.field: new_val,
+    }
+    candidate_edited = set(scan.get("edited_fields") or ()) | {req.field}
+    prev_conf = scan.get("confidence") or {}
+    candidate_conf = {
+        **prev_conf,
+        "fields": dict(prev_conf.get("fields") or {}),
+        "charges": list(prev_conf.get("charges") or []),
+        "attention": list(prev_conf.get("attention") or []),
+    }
+    if req.field in candidate_conf["fields"]:
+        candidate_conf["fields"][req.field] = {
+            "tier": "high",
+            "score": 1.0,
+            "has_source": candidate_conf["fields"][req.field].get("has_source", False),
         }
-        conf_res["attention"] = [
-            a for a in (conf_res.get("attention") or []) if a.get("field") != req.field
+        candidate_conf["attention"] = [
+            a for a in candidate_conf["attention"] if a.get("field") != req.field
         ]
-    scan["confidence"] = conf_res
-    scan["segments"] = build_segments(
-        bill,
+
+    raw_math = verify_bill(candidate_bill)
+    candidate_rec = evaluate_reconciliation(
+        candidate_bill, raw_math, candidate_conf, candidate_edited
+    )
+    candidate_math = {
+        **raw_math,
+        "display_status": candidate_rec["display_status"],
+        "confidence_review": candidate_rec["confidence_review"],
+    }
+    candidate_segs, translation_info = build_segments_resilient(
+        candidate_bill,
         scan["lang"],
         scan.get("document_language", "en-IN"),
-        math=math_res,
-        confidence=conf_res,
+        math=candidate_math,
+        confidence=candidate_conf,
     )
-    scan["summary"] = " ".join(s["text"] for s in scan["segments"])[:900]
-    scan["audio"].clear()
+    candidate_summary = " ".join(s["text"] for s in candidate_segs)[:900]
+    translation_ok = not translation_info["fallback"]
+    effective_lang = translation_info["effective_language"]
+
     try:
-        update_evaluation_summary(DB_PATH, req.scan_id, scan["summary"])
+        update_evaluation_state(
+            DB_PATH,
+            req.scan_id,
+            translation_ok=translation_ok,
+        )
     except StorageError as exc:
         print("storage_error", type(exc).__name__)
+        raise HTTPException(503, "Storage is temporarily unavailable. Please try again.")
+
+    scan["bill"] = candidate_bill
+    scan["edited_fields"] = candidate_edited
+    scan["confidence"] = candidate_conf
+    scan["reconciliation"] = candidate_rec
+    scan["segments"] = candidate_segs
+    scan["summary"] = candidate_summary
+    scan["effective_lang"] = effective_lang
+    scan["translation"] = translation_info
+    scan["corrections"] = scan.get("corrections", 0) + 1
+    scan["audio"].clear()
+
     return {
-        "bill": bill,
-        "math": math_res,
-        "confidence": conf_res,
-        "usage": interpret_usage(bill),
-        "days_left": days_left(bill.get("due_date"), today),
-        "segments": scan["segments"],
-        "summary": scan["summary"],
+        "bill": candidate_bill,
+        "math": candidate_math,
+        "reconciliation": candidate_rec,
+        "confidence": candidate_conf,
+        "usage": interpret_usage(candidate_bill),
+        "days_left": days_left(candidate_bill.get("due_date"), today),
+        "segments": candidate_segs,
+        "summary": candidate_summary,
+        "effective_language": effective_lang,
+        "translation": translation_info,
+        "voice_lab": len(scan["models"]) > 1 and translation_ok,
         "changed": True,
     }
 
@@ -775,6 +989,12 @@ def feedback(v: Feedback, request: Request):
     caught_dump = v.caught.model_dump()
     ratings_dump = v.ratings.model_dump()
     clean_comment = v.comment.strip()[:300]
+    active_scan = scans.get(v.scan_id)
+    consented_script = (
+        active_scan.get("summary")
+        if (v.share_script and isinstance(active_scan, dict))
+        else None
+    )
 
     try:
         revealed_models = record_vote(
@@ -785,7 +1005,7 @@ def feedback(v: Feedback, request: Request):
             caught=caught_dump,
             ratings=ratings_dump,
             comment=clean_comment,
-            share_script=v.share_script,
+            consented_script=consented_script,
             allowed_models=set(MODELS),
             allowed_languages=set(VOICE_CONFIG.keys()),
         )
@@ -807,7 +1027,7 @@ def feedback(v: Feedback, request: Request):
         scans[v.scan_id]["voted"] = True
 
     ev = get_evaluation(DB_PATH, v.scan_id) or {}
-    out_lang = ev.get("output_lang") or (scans.get(v.scan_id) or {}).get("lang") or "en-IN"
+    out_lang = ev.get("output_lang") or (active_scan or {}).get("lang") or "en-IN"
     entry = {
         "evaluation_id": v.scan_id,
         "lang": out_lang,
@@ -820,8 +1040,8 @@ def feedback(v: Feedback, request: Request):
         "ratings": ratings_dump,
         "comment": clean_comment,
     }
-    if v.share_script and ev.get("summary"):
-        entry["script"] = ev["summary"]
+    if consented_script:
+        entry["script"] = consented_script
     try:
         with LOG.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")

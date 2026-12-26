@@ -7,6 +7,18 @@ _GRAND_TOTAL_RE = re.compile(
     r"^\s*(net\s+|total\s+|final\s+|grand\s+)?(amount\s+)?(payable|due|bill\s+amount|grand\s+total)\b",
     re.IGNORECASE,
 )
+_SUBTOTAL_PRE_TAX_RE = re.compile(
+    r"(\bpre[-\s]?tax\s+sub\s*-?\s*total\b"
+    r"|\bsub\s*-?\s*total\s*\(?\s*(excl(\.|uding)?|before|without)\s+(tax(es)?|duty|duties|gst)\b"
+    r"|\btaxable\s+(amount|value|sub\s*-?\s*total)\b"
+    r"|\bcharges?\s+before\s+(tax(es)?|duty)\b)",
+    re.IGNORECASE,
+)
+_SUBTOTAL_TAX_INCL_RE = re.compile(
+    r"(\btax[-\s]?inclusive\s+sub\s*-?\s*total\b"
+    r"|\b(sub\s*-?\s*total|total\s+current\s+charges?|current\s+month\s+total)\s*\(?\s*(incl(\.|uding)?|with|after)\s+(tax(es)?|duty|duties|gst)\b)",
+    re.IGNORECASE,
+)
 _SUBTOTAL_RE = re.compile(
     r"\b(sub\s*-?\s*total|total\s+current\s+(charges?|bill|demand)|net\s+current\s+demand|current\s+month\s+total|gross\s+(amount|bill|total))\b",
     re.IGNORECASE,
@@ -32,6 +44,8 @@ _TAX_RE = re.compile(
     r"\b(tax|gst|cgst|sgst|igst|electricity\s+duty|duty|cess|vat)\b",
     re.IGNORECASE,
 )
+
+SUBTOTAL_CATEGORIES = ("subtotal", "subtotal_pre_tax", "subtotal_tax_inclusive")
 
 
 def to_decimal(value) -> Decimal | None:
@@ -61,6 +75,10 @@ def classify_charge(description: str | None, kind: str | None) -> str:
 
     if k == "grand_total" or _GRAND_TOTAL_RE.search(desc):
         return "grand_total"
+    if k in ("subtotal_pre_tax", "pre_tax_subtotal") or _SUBTOTAL_PRE_TAX_RE.search(desc):
+        return "subtotal_pre_tax"
+    if k in ("subtotal_tax_inclusive", "tax_inclusive_subtotal") or _SUBTOTAL_TAX_INCL_RE.search(desc):
+        return "subtotal_tax_inclusive"
     if k == "subtotal" or _SUBTOTAL_RE.search(desc):
         return "subtotal"
     if k == "payment" or _PAYMENT_RE.search(desc):
@@ -88,40 +106,65 @@ def _signed_amount(category: str, raw: Decimal, description: str | None) -> Deci
     return raw
 
 
-def _insufficient(printed_dec: Decimal | None, reason: str) -> dict:
+def _insufficient(
+    printed_dec: Decimal | None,
+    reason: str,
+    excluded: list[dict] | None = None,
+) -> dict:
     return {
         "verification": "INSUFFICIENT_DATA",
         "status": "unknown",
         "printed_total": _num_out(printed_dec),
         "calculated_total": None,
         "difference": None,
-        "excluded_lines": [],
+        "excluded_lines": list(excluded or []),
+        "used_charge_indices": [],
+        "used_fields": [],
+        "source": "none",
         "breakdown": {},
         "explanation": reason,
     }
 
 
-def _fallback_lines_from_bill(bill: dict) -> list[dict]:
+def _fallback_lines_from_bill(bill: dict) -> tuple[list[dict], list[str]]:
     has_primary = (
         to_decimal(bill.get("energy_charges")) is not None
         or to_decimal(bill.get("fixed_charges")) is not None
     )
     if not has_primary:
-        return []
+        return [], []
     mapping = (
-        ("Energy charges", bill.get("energy_charges"), "usage"),
-        ("Fixed charges", bill.get("fixed_charges"), "basic"),
-        ("Taxes", bill.get("taxes"), "tax"),
-        ("Previous balance", bill.get("previous_balance"), "balance"),
-        ("Payments received", bill.get("payments_received"), "payment"),
-        ("Discounts", bill.get("discounts"), "discount"),
-        ("Adjustments", bill.get("adjustments"), "adjustment"),
+        ("energy_charges", "Energy charges", bill.get("energy_charges"), "usage"),
+        ("fixed_charges", "Fixed charges", bill.get("fixed_charges"), "basic"),
+        ("taxes", "Taxes", bill.get("taxes"), "tax"),
+        ("previous_balance", "Previous balance", bill.get("previous_balance"), "balance"),
+        ("payments_received", "Payments received", bill.get("payments_received"), "payment"),
+        ("discounts", "Discounts", bill.get("discounts"), "discount"),
+        ("adjustments", "Adjustments", bill.get("adjustments"), "adjustment"),
     )
     rows = []
-    for label, val, kind in mapping:
+    used_fields = []
+    for field_name, label, val, kind in mapping:
         if val is not None and val != "":
-            rows.append({"description": label, "amount": val, "kind": kind})
-    return rows
+            rows.append({"description": label, "amount": val, "kind": kind, "_field": field_name})
+            used_fields.append(field_name)
+    return rows, used_fields
+
+
+def _structured_pre_tax_sum(bill: dict | None) -> Decimal | None:
+    if not isinstance(bill, dict):
+        return None
+    ec = to_decimal(bill.get("energy_charges"))
+    fc = to_decimal(bill.get("fixed_charges"))
+    if ec is None and fc is None:
+        return None
+    return (ec or Decimal("0")) + (fc or Decimal("0"))
+
+
+def _structured_tax_sum(bill: dict | None) -> Decimal | None:
+    if not isinstance(bill, dict):
+        return None
+    return to_decimal(bill.get("taxes"))
 
 
 def verify_bill(
@@ -129,13 +172,16 @@ def verify_bill(
     printed_total=None,
     tolerance: Decimal = ROUNDING_TOLERANCE,
 ) -> dict:
+    source_mode = "charges"
+    fallback_fields: list[str] = []
     if isinstance(charges_or_bill, dict):
         bill = charges_or_bill
         if printed_total is None:
             printed_total = bill.get("total_amount")
         charges = bill.get("charges")
         if not charges:
-            charges = _fallback_lines_from_bill(bill)
+            charges, fallback_fields = _fallback_lines_from_bill(bill)
+            source_mode = "top_level" if charges else "none"
     else:
         bill = None
         charges = charges_or_bill
@@ -147,45 +193,188 @@ def verify_bill(
         return _insufficient(printed_dec, "No itemised charges available to verify the total.")
 
     parsed = []
-    for item in charges:
+    for idx, item in enumerate(charges):
         if not isinstance(item, dict):
             return _insufficient(printed_dec, "Malformed charge entry.")
         desc = str(item.get("description") or "").strip()
         cat = classify_charge(desc, item.get("kind"))
         amt = to_decimal(item.get("amount"))
         if amt is None:
-            if cat in ("grand_total", "subtotal"):
+            if cat in ("grand_total", *SUBTOTAL_CATEGORIES):
                 continue
             return _insufficient(printed_dec, "One or more charge amounts are missing.")
-        parsed.append({"description": desc or cat, "category": cat, "raw": amt})
+        parsed.append(
+            {
+                "index": idx,
+                "field": item.get("_field"),
+                "description": desc or cat,
+                "category": cat,
+                "raw": amt,
+            }
+        )
 
-    excluded = []
-    subtotals = []
-    components = []
+    excluded: list[dict] = []
+    subtotals: list[dict] = []
+    additive_rows: list[dict] = []
+    tax_rows: list[dict] = []
+    account_rows: list[dict] = []
+
     for row in parsed:
-        if row["category"] == "grand_total":
+        cat = row["category"]
+        if cat == "grand_total":
             excluded.append({"description": row["description"], "reason": "grand_total"})
-        elif row["category"] == "subtotal":
+        elif cat in SUBTOTAL_CATEGORIES:
             subtotals.append(row)
+        elif cat == "additive":
+            additive_rows.append(row)
+        elif cat == "tax":
+            tax_rows.append(row)
         else:
-            components.append(row)
+            account_rows.append(row)
 
-    has_base_components = any(r["category"] in ("additive", "tax") for r in components)
-    active_rows = list(components)
-    if subtotals:
-        if has_base_components:
-            for st in subtotals:
-                excluded.append(
-                    {"description": st["description"], "reason": "subtotal_covered_by_lines"}
+    sum_additive = sum(
+        (_signed_amount(r["category"], r["raw"], r["description"]) for r in additive_rows),
+        Decimal("0"),
+    )
+    sum_tax = sum(
+        (_signed_amount(r["category"], r["raw"], r["description"]) for r in tax_rows),
+        Decimal("0"),
+    )
+
+    active_rows: list[dict] = []
+
+    if additive_rows:
+        # Base component lines exist; verify every subtotal reconciles with those lines rather than guessing.
+        active_rows.extend(additive_rows)
+        active_rows.extend(tax_rows)
+        active_rows.extend(account_rows)
+        for st in subtotals:
+            st_cat = st["category"]
+            st_val = st["raw"]
+            matches_pre_tax = abs(st_val - sum_additive) <= tolerance
+            matches_with_tax = bool(tax_rows) and abs(st_val - (sum_additive + sum_tax)) <= tolerance
+
+            if st_cat == "subtotal_pre_tax":
+                if matches_pre_tax:
+                    excluded.append(
+                        {"description": st["description"], "reason": "subtotal_covered_by_pre_tax_lines"}
+                    )
+                else:
+                    return _insufficient(
+                        printed_dec,
+                        f"Pre-tax subtotal ({st['description']}) does not match extracted base charges.",
+                        excluded,
+                    )
+            elif st_cat == "subtotal_tax_inclusive":
+                if matches_with_tax or (not tax_rows and matches_pre_tax):
+                    excluded.append(
+                        {"description": st["description"], "reason": "subtotal_covered_by_lines"}
+                    )
+                else:
+                    return _insufficient(
+                        printed_dec,
+                        f"Tax-inclusive subtotal ({st['description']}) does not match extracted charges and taxes.",
+                        excluded,
+                    )
+            else:
+                if matches_with_tax or matches_pre_tax:
+                    excluded.append(
+                        {"description": st["description"], "reason": "subtotal_covered_by_lines"}
+                    )
+                else:
+                    return _insufficient(
+                        printed_dec,
+                        f"Subtotal ({st['description']}) does not match extracted component lines; some lines may be missing.",
+                        excluded,
+                    )
+    elif subtotals:
+        # No individual additive base lines were extracted; reconcile via unambiguous subtotal semantics.
+        if len(subtotals) > 1:
+            pre_subs = [s for s in subtotals if s["category"] == "subtotal_pre_tax"]
+            inc_subs = [s for s in subtotals if s["category"] == "subtotal_tax_inclusive"]
+            gen_subs = [s for s in subtotals if s["category"] == "subtotal"]
+            if len(pre_subs) == 1 and len(inc_subs) == 1 and not gen_subs:
+                pre_st, inc_st = pre_subs[0], inc_subs[0]
+                if tax_rows:
+                    if abs(inc_st["raw"] - (pre_st["raw"] + sum_tax)) <= tolerance:
+                        excluded.append(
+                            {
+                                "description": inc_st["description"],
+                                "reason": "tax_inclusive_subtotal_covered_by_pre_tax_and_tax",
+                            }
+                        )
+                        active_rows.append(pre_st)
+                        active_rows.extend(tax_rows)
+                        active_rows.extend(account_rows)
+                    else:
+                        return _insufficient(
+                            printed_dec,
+                            "Pre-tax subtotal, tax lines, and tax-inclusive subtotal do not reconcile.",
+                            excluded,
+                        )
+                else:
+                    excluded.append(
+                        {
+                            "description": pre_st["description"],
+                            "reason": "pre_tax_subtotal_covered_by_tax_inclusive_subtotal",
+                        }
+                    )
+                    active_rows.append(inc_st)
+                    active_rows.extend(account_rows)
+            else:
+                return _insufficient(
+                    printed_dec,
+                    "Multiple subtotal rows are present without unambiguous pre-tax vs tax-inclusive classification.",
+                    excluded,
                 )
         else:
-            # Only use the single last subtotal if no additive/tax lines were extracted.
-            for st in subtotals[:-1]:
-                excluded.append({"description": st["description"], "reason": "duplicate_subtotal"})
-            active_rows.append(subtotals[-1])
+            st = subtotals[0]
+            st_cat = st["category"]
+            if not tax_rows:
+                active_rows.append(st)
+                active_rows.extend(account_rows)
+            elif st_cat == "subtotal_pre_tax":
+                active_rows.append(st)
+                active_rows.extend(tax_rows)
+                active_rows.extend(account_rows)
+            elif st_cat == "subtotal_tax_inclusive":
+                active_rows.append(st)
+                for tx in tax_rows:
+                    excluded.append(
+                        {"description": tx["description"], "reason": "tax_included_in_subtotal"}
+                    )
+                active_rows.extend(account_rows)
+            else:
+                # Generic unqualified subtotal + separate tax line(s): only resolve if structured bill fields prove relation.
+                pre_sum = _structured_pre_tax_sum(bill)
+                struct_tax = _structured_tax_sum(bill)
+                if pre_sum is not None and abs(st["raw"] - pre_sum) <= tolerance:
+                    active_rows.append(st)
+                    active_rows.extend(tax_rows)
+                    active_rows.extend(account_rows)
+                elif (
+                    pre_sum is not None
+                    and struct_tax is not None
+                    and abs(st["raw"] - (pre_sum + struct_tax)) <= tolerance
+                ):
+                    active_rows.append(st)
+                    for tx in tax_rows:
+                        excluded.append(
+                            {"description": tx["description"], "reason": "tax_included_in_subtotal"}
+                        )
+                    active_rows.extend(account_rows)
+                else:
+                    return _insufficient(
+                        printed_dec,
+                        "Ambiguous relationship between subtotal and tax line: cannot determine whether subtotal already includes tax.",
+                        excluded,
+                    )
+    else:
+        # Neither additive lines nor subtotals exist (e.g., only tax or adjustment rows).
+        return _insufficient(printed_dec, "No base charge or subtotal components found.", excluded)
 
     if not active_rows:
-        return _insufficient(printed_dec, "No additive charge components found.")
+        return _insufficient(printed_dec, "No additive charge components found.", excluded)
 
     buckets = {
         "additive": Decimal("0"),
@@ -197,10 +386,17 @@ def verify_bill(
         "adjustment": Decimal("0"),
     }
     calculated = Decimal("0")
+    used_indices: list[int] = []
+    used_fields: list[str] = []
     for row in active_rows:
+        bucket_key = "subtotal" if row["category"] in SUBTOTAL_CATEGORIES else row["category"]
         signed = _signed_amount(row["category"], row["raw"], row["description"])
-        buckets[row["category"]] += signed
+        buckets[bucket_key] += signed
         calculated += signed
+        if source_mode == "charges":
+            used_indices.append(row["index"])
+        elif row.get("field"):
+            used_fields.append(row["field"])
 
     diff = calculated - printed_dec
     matched = abs(diff) <= tolerance
@@ -208,9 +404,9 @@ def verify_bill(
     status = "match" if matched else "mismatch"
     if matched:
         explanation = (
-            "Charges match the printed total."
+            "Extracted line items add up to the printed total."
             if diff == 0
-            else f"Charges match the printed total within ₹{_num_out(abs(diff))} rounding."
+            else f"Extracted line items add up to the printed total within ₹{_num_out(abs(diff))} rounding."
         )
     else:
         direction = "more" if diff > 0 else "less"
@@ -226,6 +422,9 @@ def verify_bill(
         "calculated_total": _num_out(calculated),
         "difference": _num_out(diff),
         "excluded_lines": excluded,
+        "used_charge_indices": used_indices,
+        "used_fields": used_fields if source_mode == "top_level" else fallback_fields,
+        "source": source_mode,
         "breakdown": {k: _num_out(v) for k, v in buckets.items() if v != 0},
         "explanation": explanation,
     }

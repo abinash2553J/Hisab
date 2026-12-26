@@ -101,10 +101,27 @@ const audioUi = (() => {
   playBtn.textContent = "▶ Play explanation";
 
   const aiTag = document.createElement("span");
+  aiTag.id = "audio-ai-tag";
   aiTag.className = "ai-label";
   aiTag.textContent = "AI-generated voice";
 
   readyRow.append(playBtn, aiTag);
+
+  const fallbackRow = document.createElement("div");
+  fallbackRow.id = "translation-warning";
+  fallbackRow.className = "confidence-attention";
+  fallbackRow.hidden = true;
+
+  const fallbackMsg = document.createElement("span");
+  fallbackMsg.id = "translation-warning-msg";
+
+  const retryTransBtn = document.createElement("button");
+  retryTransBtn.type = "button";
+  retryTransBtn.id = "retry-translation-btn";
+  retryTransBtn.className = "btn-secondary btn-small";
+  retryTransBtn.textContent = "Retry translation";
+
+  fallbackRow.append(fallbackMsg, retryTransBtn);
 
   const errorRow = document.createElement("div");
   errorRow.id = "audio-error";
@@ -131,8 +148,22 @@ const audioUi = (() => {
   player.id = "main-audio";
   player.preload = "auto";
 
-  section.append(status, readyRow, errorRow, summary, player);
-  return { section, status, readyRow, playBtn, errorRow, errorMsg, retryBtn, summary, player };
+  section.append(fallbackRow, status, readyRow, errorRow, summary, player);
+  return {
+    section,
+    aiTag,
+    fallbackRow,
+    fallbackMsg,
+    retryTransBtn,
+    status,
+    readyRow,
+    playBtn,
+    errorRow,
+    errorMsg,
+    retryBtn,
+    summary,
+    player,
+  };
 })();
 
 function getFieldTarget(field) {
@@ -346,7 +377,59 @@ audioUi.player.addEventListener("ended", () => {
     audioUi.playBtn.textContent = "▶ Play explanation";
   }
 });
+function applyTranslationState(translation, voiceLabEnabled) {
+  current.translation = translation || null;
+  const isFallback = Boolean(translation?.fallback);
+  if (isFallback) {
+    audioUi.fallbackMsg.textContent =
+      (translation.warning || "Translation temporarily unavailable. Showing English fallback.") + " ";
+    audioUi.fallbackRow.hidden = false;
+    audioUi.aiTag.textContent = `AI-generated voice (${translation.effective_language || "en-IN"} fallback)`;
+  } else {
+    audioUi.fallbackMsg.textContent = "";
+    audioUi.fallbackRow.hidden = true;
+    audioUi.aiTag.textContent = "AI-generated voice";
+  }
+  if (typeof voiceLabEnabled === "boolean") {
+    resetVoiceLab(voiceLabEnabled);
+  }
+}
+
 audioUi.retryBtn.addEventListener("click", () => requestMainAudio());
+audioUi.retryTransBtn.addEventListener("click", async () => {
+  const scanId = current.scanId;
+  const reqNo = current.requestNo;
+  if (!scanId) return;
+  audioUi.retryTransBtn.disabled = true;
+  audioUi.retryTransBtn.textContent = "Translating…";
+  try {
+    const res = await fetch("/api/translate-retry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scan_id: scanId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (reqNo !== current.requestNo || scanId !== current.scanId) return;
+    if (!res.ok) {
+      audioUi.fallbackMsg.textContent = `${data.detail || "Translation is still unavailable."} `;
+      return;
+    }
+    current.clips = {};
+    current.labLoadedScanId = null;
+    stopMainAudio();
+    stopAllAudio();
+    if (Array.isArray(data.segments)) current.segments = data.segments;
+    renderTranscript(data.summary, current.segments);
+    applyTranslationState(data.translation, Boolean(data.voice_lab));
+    requestMainAudio();
+  } catch (err) {
+    if (reqNo !== current.requestNo || scanId !== current.scanId) return;
+    audioUi.fallbackMsg.textContent = "Could not reach the server to retry translation. ";
+  } finally {
+    audioUi.retryTransBtn.disabled = false;
+    audioUi.retryTransBtn.textContent = "Retry translation";
+  }
+});
 
 const stubMeta = (() => {
   function makeBadge(id) {
@@ -566,6 +649,12 @@ function setFieldBadge(badgeEl, { edited = false, value = null, note = null }) {
     badgeEl.hidden = false;
     return;
   }
+  const hasVal = value != null && String(value).trim() !== "";
+  if (!hasVal) {
+    badgeEl.textContent = "";
+    badgeEl.hidden = true;
+    return;
+  }
   const tier = getConfidenceTier(value, note);
   if (tier === "low") {
     badgeEl.className = "badge-low-conf";
@@ -574,6 +663,10 @@ function setFieldBadge(badgeEl, { edited = false, value = null, note = null }) {
   } else if (tier === "review") {
     badgeEl.className = "badge-unsure";
     badgeEl.textContent = "⚠ Review recommended";
+    badgeEl.hidden = false;
+  } else if (tier === "unknown") {
+    badgeEl.className = "badge-unsure";
+    badgeEl.textContent = "⚠ Confidence unknown · review";
     badgeEl.hidden = false;
   } else {
     badgeEl.textContent = "";
@@ -657,6 +750,7 @@ function wireEditor(field, editor, getInitial) {
       }
 
       if (Array.isArray(data.segments)) current.segments = data.segments;
+      applyTranslationState(data.translation, Boolean(data.voice_lab));
       updateStubAndMath(data.bill, data.days_left, data.math, data.summary, current.segments);
       requestMainAudio();
       if ($("lab-details").open) loadVoiceLabClips();
@@ -1205,15 +1299,29 @@ function updateStubAndMath(bill, daysLeft, math, summary, segs) {
   const mathBadge = $("math-badge");
   const mathExpl = $("math-explanation");
   const mathFigs = $("math-figures");
-  const ver = math?.verification || (math?.status === "match" ? "MATCH" : math?.status === "mismatch" ? "MISMATCH" : "INSUFFICIENT_DATA");
+  const ver =
+    math?.verification ||
+    (math?.status === "match" ? "MATCH" : math?.status === "mismatch" ? "MISMATCH" : "INSUFFICIENT_DATA");
+  const displayStatus =
+    math?.display_status ||
+    (ver === "MISMATCH" ? "MISMATCH" : ver === "INSUFFICIENT_DATA" ? "INSUFFICIENT_DATA" : "REVIEW_REQUIRED");
 
   if (mathCard && mathBadge && mathExpl) {
-    mathCard.classList.remove("is-match", "is-mismatch", "is-unknown");
-    if (ver === "MATCH") {
+    mathCard.classList.remove("is-match", "is-review", "is-mismatch", "is-unknown");
+    if (displayStatus === "ARITHMETIC_MATCH") {
       mathCard.classList.add("is-match");
-      mathBadge.textContent = "✓ Reconciliation matched";
-      mathExpl.textContent = math?.explanation || "Itemised charges reconcile with the printed total.";
-    } else if (ver === "MISMATCH") {
+      mathBadge.textContent = "✓ Arithmetic reconciles";
+      mathExpl.textContent =
+        math?.confidence_review?.reason ||
+        math?.explanation ||
+        "Extracted line items add up to the printed total and have high OCR confidence.";
+    } else if (displayStatus === "REVIEW_REQUIRED") {
+      mathCard.classList.add("is-review");
+      mathBadge.textContent = "⚠ Source values need review";
+      mathExpl.textContent =
+        math?.confidence_review?.reason ||
+        "Extracted figures add up, but one or more values used in the calculation have low or unknown OCR confidence. Check them against the original bill.";
+    } else if (displayStatus === "MISMATCH") {
       mathCard.classList.add("is-mismatch");
       mathBadge.textContent = "✕ Calculation discrepancy";
       mathExpl.textContent = math?.explanation || "These lines do not add up to the printed total.";
@@ -1221,7 +1329,7 @@ function updateStubAndMath(bill, daysLeft, math, summary, segs) {
       mathCard.classList.add("is-unknown");
       mathBadge.textContent = "Insufficient data for full reconciliation";
       mathExpl.textContent =
-        math?.explanation || "Not enough itemised line items were printed to verify the total independently.";
+        math?.explanation || "Not enough unambiguous line items were printed to reconcile the total.";
     }
     if (mathFigs) {
       const hasNums = math?.printed_total != null && math?.calculated_total != null;
@@ -1272,7 +1380,7 @@ function renderBill(data) {
 
   stopMainAudio();
   audioUi.section.hidden = true;
-  resetVoiceLab(Boolean(data.voice_lab));
+  applyTranslationState(data.translation, Boolean(data.voice_lab));
   syncEditLock();
 
   updateStubAndMath(bill, data.days_left, data.math, data.summary, current.segments);
@@ -1294,7 +1402,7 @@ function renderBill(data) {
     const note = pickChargeNote(notes.charges?.[i]);
     const hasValue = ch.amount != null || (ch.description != null && String(ch.description).trim() !== "");
     const confTier = hasValue ? getConfidenceTier(ch.amount ?? ch.description, note) : "unknown";
-    const unsure = confTier === "review" || confTier === "low";
+    const unsure = hasValue && (confTier === "review" || confTier === "low" || confTier === "unknown");
 
     const btn = document.createElement("button");
     btn.type = "button";
@@ -1325,7 +1433,12 @@ function renderBill(data) {
       if (unsure) {
         const u = document.createElement("span");
         u.className = confTier === "low" ? "badge-low-conf" : "badge-unsure";
-        u.textContent = confTier === "low" ? "⚠ Low confidence" : "⚠ Review recommended";
+        u.textContent =
+          confTier === "low"
+            ? "⚠ Low confidence"
+            : confTier === "review"
+              ? "⚠ Review recommended"
+              : "⚠ Confidence unknown · review";
         badges.append(u);
       }
       left.append(badges);

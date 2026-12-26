@@ -18,16 +18,18 @@ Hisab does not merely read a bill aloud: it extracts structured fields with boun
 |---|---|---|
 | API & Orchestration | `main.py` (FastAPI) | HTTP routes, language routing, independent TTS orchestration, secret-safe error handling |
 | Document Extraction | `services/bill_extractor.py` + Sarvam Document AI | 21-field schema normalization, 4-tier confidence scoring, usage & meter-reading interpretation, 9-part summary segments |
-| Arithmetic Verification | `services/bill_calculator.py` + `billing.py` | Deterministic `Decimal` bill calculator (`MATCH`, `MISMATCH`, `INSUFFICIENT_DATA`) with subtotal deduplication |
-| Upload Security | `services/upload_validator.py` | 5 MB cap, magic-byte sniffing (JPEG/PNG/WebP), chunk/marker/pixel-stream decode checks, 25 MP & 8192px limits |
+| Arithmetic Verification | `services/bill_calculator.py` + `billing.py` | Deterministic `Decimal` bill calculator (`MATCH`, `MISMATCH`, `INSUFFICIENT_DATA`) with pre-tax vs tax-inclusive subtotal disambiguation |
+| Upload Security | `services/upload_validator.py` (Pillow `13.0.0`) | Mandatory full image decoding (`verify()` + `load()`), magic-byte sniffing (JPEG/PNG/WebP), decompression-bomb rejection, 5 MB / 8192px / 25 MP limits |
 | Audio Validation | `services/audio_utils.py` | Base64 + PCM WAV header/frame validation and sample-rate / channel / width normalization across chunks |
-| Persistence & Rate Limits | `services/storage.py` (SQLite WAL) | Atomic `BEGIN IMMEDIATE` per-IP & global daily budgets, server-side evaluation IDs, duplicate-vote prevention |
+| Persistence & Settings | `services/storage.py` + `services/config.py` (SQLite WAL) | `.env`-first validated settings, atomic `BEGIN IMMEDIATE` rate limits, evaluation locks, consent-only script storage, and deterministic deletion |
 | Frontend | `static/index.html`, `static/app.js`, `static/styles.css`, `static/landing.html`, `static/share.js` | Oura × Indian Bahi-Khata UI, Evidence Lens (220% zoom), Listen Along, blind Voice Lab, share slip & `.ics` reminder |
 
 ## 3. Features
 
 - **Decoupled Document & Output Languages:** Extract bills printed in English (`en-IN`), Odia (`od-IN`), Hindi (`hi-IN`), or mixed Indic (`auto` → `indic`) and generate explanations independently in `od-IN`, `hi-IN`, or `en-IN`.
-- **Deterministic Bill Calculator:** Categorizes additive charges, taxes, previous balances, payments, discounts/rebates, adjustments, subtotals, and grand-total rows in Python `Decimal`, preventing subtotal double-counting and returning `MATCH`, `MISMATCH`, or `INSUFFICIENT_DATA`.
+- **Confidence-Aware Deterministic Reconciliation:** Categorizes additive charges, pre-tax vs tax-inclusive subtotals, taxes, previous balances, payments, discounts/rebates, adjustments, and grand-total rows in Python `Decimal`. Ambiguous subtotal/tax relationships return `INSUFFICIENT_DATA` rather than guessing. Raw arithmetic `MATCH` is paired with `evaluate_reconciliation` so green **Arithmetic reconciles** appears only when every participating input has high OCR confidence (`>= 0.85`); low or missing confidence renders **Source values need review** (never claiming a bill itself is verified).
+- **Resilient Translation & Atomic Corrections:** If Sarvam Mayura is temporarily unavailable, `/api/scan` and `/api/correct` still return the extracted bill, confidence metadata, and arithmetic result with an explicit `en-IN` fallback summary, matching English TTS configuration, paused Voice Lab voting, and `POST /api/translate-retry`. Inline corrections validate unambiguous dates and commit atomically across SQLite and memory.
+- **Consent-First Privacy & Deterministic Deletion:** Spoken explanation scripts are never written to SQLite before voting and are retained with feedback only if the user explicitly opts in. `DELETE /api/scan/{scan_id}` removes active session data and scrubs retained script text across both SQLite and `results.jsonl` (it cannot delete provider-side processing copies held by Sarvam AI).
 - **Four-Tier Confidence & Click-to-Locate Evidence Lens:** Flags `High confidence` (`0.85–1.00`), `Review recommended` (`0.60–0.84`), `Low confidence` (`< 0.60`), and `Unknown` (missing, shown as `Not found`, never `₹0`). Tapping any charge or overview value frames its bounding box on the original bill image.
 - **Distinct Visual Indicators:** Separates **Yellow** (additional charges), **Amber dashed warning** (low/review extraction confidence), **Green** (reconciliation matched), and **Red** (calculation discrepancy), paired with plain-language labels and an on-screen legend.
 - **Independent Dual-Model Speech & Blind Voice Lab:** Preserves both `bulbul:v4-flash` and `bulbul:v4-pro` with isolated error handling so one model failing never blocks the other or the text summary. Model names remain hidden on the server until a listener submits their vote.
@@ -62,6 +64,8 @@ Copy-Item .env.example .env
 ```
 
 ## 6. Environment Variables
+
+Process environment variables take precedence over `.env`; `.env` is loaded before any setting (including `HISAB_DB_PATH`) is resolved. Invalid numeric limits or unknown/duplicate `TTS_MODELS` fail fast at startup with `ConfigError`.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -125,7 +129,7 @@ Test modules:
 ## 10. Limitations
 
 - **Active audio/annotation cache is per-process:** While rate limits and voice votes survive restarts in SQLite, active `scan_id` audio/bbox state clears on process restart (`404 Scan the bill again.`).
-- **`bulbul:v4-pro` Odia persona availability:** Sarvam currently exposes dedicated `_or_` personas (`ipsita_or_customer`, etc.) on `bulbul:v4-flash`, while `bulbul:v4-pro` uses its cross-lingual `od-IN` model default until `_or_` personas roll out on Pro.
+- **`bulbul:v4-pro` Odia persona availability (methodological note):** Sarvam currently exposes dedicated `_or_` personas (`ipsita_or_customer`, etc.) on `bulbul:v4-flash`, while `bulbul:v4-pro` uses its cross-lingual `od-IN` model default. Odia Voice Lab evaluations therefore compare model-plus-voice configurations rather than model weights alone.
 - **Ambiguous numeric dates:** Slash dates like `03/04/2027` are displayed verbatim without guessing `DD/MM` vs `MM/DD` for the day countdown.
 - **Listener feedback is observational:** Small vote totals reflect informal comprehension checks on individual bills and must not be treated as a statistically powered benchmark.
 

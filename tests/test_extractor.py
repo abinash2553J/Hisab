@@ -12,6 +12,7 @@ from services.bill_extractor import (
     assess_confidence,
     build_summary_segments,
     confidence_tier,
+    evaluate_reconciliation,
     interpret_usage,
     normalize_bill,
 )
@@ -90,7 +91,9 @@ def test_four_tier_confidence_classification_and_critical_attention():
     assert conf["fields"]["total_amount"] == {"tier": "low", "score": 0.52, "has_source": True}
     assert conf["fields"]["due_date"] == {"tier": "review", "score": 0.72, "has_source": False}
     assert conf["fields"]["units_kwh"]["tier"] == "unknown"
-    assert conf["charges"][0] == {"tier": "review", "score": 0.68, "has_source": True}
+    assert conf["charges"][0]["tier"] == "review"
+    assert conf["charges"][0]["score"] == 0.68
+    assert conf["charges"][0]["has_source"] is True
 
     attn_by_field = {a["field"]: a["tier"] for a in conf["attention"]}
     assert attn_by_field == {"total_amount": "low", "due_date": "review"}
@@ -152,7 +155,94 @@ def test_summary_engine_covers_components_uncertainty_and_verification():
     assert "energy charges of 1300 rupees" in joined
     assert "outstanding previous balance of 500 rupees" in joined
     assert "payments received of 100 rupees and discounts of 50 rupees" in joined
-    assert "printed charges add up to the total payable" in joined
+    assert "extracted charges reconcile with the printed total" in joined
+
+
+def test_confidence_aware_reconciliation_matrix():
+    bill = normalize_bill(
+        {
+            "provider": "TPCODL",
+            "total_amount": 1000,
+            "charges": [
+                {"description": "Fixed charge", "amount": 200, "kind": "basic"},
+                {"description": "Energy charge", "amount": 800, "kind": "usage"},
+            ],
+        }
+    )
+    raw_math = verify_bill(bill)
+    assert raw_math["verification"] == "MATCH"
+
+    # 1. All participating inputs have high confidence -> ARITHMETIC_MATCH
+    high_notes = {
+        "total_amount": {"confidence": 0.95},
+        "charges": [
+            {"description": {"confidence": 0.92}, "amount": {"confidence": 0.96}},
+            {"description": {"confidence": 0.90}, "amount": {"confidence": 0.94}},
+        ],
+    }
+    rec_high = evaluate_reconciliation(bill, raw_math, assess_confidence(bill, high_notes))
+    assert rec_high["display_status"] == "ARITHMETIC_MATCH"
+    assert rec_high["confidence_review"]["status"] == "HIGH_CONFIDENCE"
+    assert rec_high["confidence_review"]["fields"] == []
+
+    # 2. Arithmetic matches, but total_amount confidence is low -> REVIEW_REQUIRED
+    low_total_notes = {**high_notes, "total_amount": {"confidence": 0.51}}
+    rec_low_total = evaluate_reconciliation(bill, raw_math, assess_confidence(bill, low_total_notes))
+    assert rec_low_total["display_status"] == "REVIEW_REQUIRED"
+    assert "total_amount" in rec_low_total["confidence_review"]["fields"]
+
+    # 3. Arithmetic matches, but one charge amount confidence is low -> REVIEW_REQUIRED
+    low_charge_notes = {
+        "total_amount": {"confidence": 0.95},
+        "charges": [
+            {"description": {"confidence": 0.92}, "amount": {"confidence": 0.96}},
+            {"description": {"confidence": 0.90}, "amount": {"confidence": 0.55}},
+        ],
+    }
+    rec_low_charge = evaluate_reconciliation(bill, raw_math, assess_confidence(bill, low_charge_notes))
+    assert rec_low_charge["display_status"] == "REVIEW_REQUIRED"
+    assert "charges.1.amount" in rec_low_charge["confidence_review"]["fields"]
+
+    # 4. Confidence missing for a participating charge -> unknown -> REVIEW_REQUIRED (never treated as high)
+    missing_conf_notes = {
+        "total_amount": {"confidence": 0.95},
+        "charges": [
+            {"description": {"confidence": 0.92}, "amount": {"confidence": 0.96}},
+            {"description": {"confidence": 0.90}, "amount": {}},
+        ],
+    }
+    rec_unknown = evaluate_reconciliation(bill, raw_math, assess_confidence(bill, missing_conf_notes))
+    assert rec_unknown["display_status"] == "REVIEW_REQUIRED"
+    assert "charges.1.amount" in rec_unknown["confidence_review"]["fields"]
+
+    # 5. Arithmetic mismatch with high confidence -> MISMATCH
+    mismatch_bill = {**bill, "total_amount": 1200}
+    rec_mismatch = evaluate_reconciliation(
+        mismatch_bill, verify_bill(mismatch_bill), assess_confidence(mismatch_bill, high_notes)
+    )
+    assert rec_mismatch["display_status"] == "MISMATCH"
+    assert rec_mismatch["confidence_review"]["status"] == "HIGH_CONFIDENCE"
+
+    # 6. Insufficient arithmetic data -> INSUFFICIENT_DATA regardless of confidence
+    incomplete_bill = normalize_bill({"provider": "TPCODL", "total_amount": 1000, "charges": []})
+    rec_insuff = evaluate_reconciliation(
+        incomplete_bill,
+        verify_bill(incomplete_bill),
+        assess_confidence(incomplete_bill, {"total_amount": {"confidence": 0.99}}),
+    )
+    assert rec_insuff["display_status"] == "INSUFFICIENT_DATA"
+
+
+def test_frontend_never_renders_green_match_for_review_required_and_avoids_verified_overclaim():
+    from pathlib import Path
+
+    root = Path(__file__).parent.parent
+    app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
+    index_html = (root / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'displayStatus === "ARITHMETIC_MATCH"' in app_js
+    assert 'displayStatus === "REVIEW_REQUIRED"' in app_js
+    assert 'mathCard.classList.add("is-review")' in app_js
+    assert "Bill is verified" not in app_js and "Bill is verified" not in index_html
 
 
 def test_scan_endpoint_returns_confidence_and_usage(monkeypatch, tmp_path):

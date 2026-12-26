@@ -176,3 +176,156 @@ def test_end_to_end_sample_bill_fixture_and_phase4_ui_elements(scan_env, monkeyp
     admin_res = client.get("/api/results", headers={"X-Admin-Token": "e2e-admin-secret"})
     assert admin_res.status_code == 200
 
+
+@pytest.mark.parametrize("failure_mode", ["429", "timeout", "empty"])
+def test_mayura_failure_returns_bill_with_english_fallback_and_blocks_misleading_vote(
+    scan_env, monkeypatch, failure_mode
+):
+    from fastapi import HTTPException
+
+    client, state = scan_env
+
+    def failing_post(path, body):
+        assert path == "translate"
+        if failure_mode == "429":
+            raise HTTPException(429, "AI service is busy right now.")
+        if failure_mode == "timeout":
+            raise HTTPException(504, "The AI service timed out.")
+        return {"translated_text": "   "}
+
+    monkeypatch.setattr(main, "post", failing_post)
+
+    res = client.post(
+        "/api/scan",
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
+        data={"document_language": "en-IN", "output_language": "od-IN"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["bill"]["total_amount"] == 1500
+    assert body["math"]["verification"] == "MATCH"
+    assert body["output_language"] == "od-IN"
+    assert body["effective_language"] == "en-IN"
+    assert body["translation"]["status"] == "fallback"
+    assert body["translation"]["fallback"] is True
+    assert body["voice_lab"] is False
+
+    # Fallback TTS uses en-IN language code (never speaks English text through Odia persona)
+    sp = client.post("/api/speak", json={"scan_id": body["scan_id"], "label": "A"})
+    assert sp.status_code == 200
+    assert state["speak_calls"][-1][1] == "en-IN"
+
+    # Voice Lab vote is rejected while fallback is active so it cannot record English audio as Odia
+    bad_vote = client.post(
+        "/api/feedback",
+        json={
+            "scan_id": body["scan_id"],
+            "winner": "A",
+            "caught": {
+                "A": {"amount": True, "date": True, "names": True, "clarity": True},
+                "B": {"amount": False, "date": False, "names": False, "clarity": False},
+            },
+            "comment": "",
+            "share_script": False,
+        },
+    )
+    assert bad_vote.status_code == 400
+
+    # Retrying translation once Mayura recovers restores Odia summary and unlocks Voice Lab
+    monkeypatch.setattr(
+        main,
+        "post",
+        lambda path, body: {"translated_text": "\n".join(f"[od-IN] {ln}" for ln in body["input"].splitlines())},
+    )
+    retry = client.post("/api/translate-retry", json={"scan_id": body["scan_id"]})
+    assert retry.status_code == 200
+    r_body = retry.json()
+    assert r_body["effective_language"] == "od-IN"
+    assert r_body["translation"]["fallback"] is False
+    assert r_body["voice_lab"] is True
+    assert "[od-IN]" in r_body["summary"]
+
+
+def test_atomic_correction_rolls_back_on_db_errors_and_rejects_malformed_dates(
+    scan_env, monkeypatch
+):
+    from fastapi import HTTPException
+    from services.storage import StorageError
+
+    client, _ = scan_env
+    scan = client.post(
+        "/api/scan",
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
+        data={"document_language": "en-IN", "output_language": "hi-IN"},
+    ).json()
+    scan_id = scan["scan_id"]
+    client.post("/api/speak", json={"scan_id": scan_id, "label": "A"})
+    assert "A" in main.scans[scan_id]["audio"]
+    orig_summary = main.scans[scan_id]["summary"]
+
+    # 1. Invalid due date string rejected without mutation or consuming limit
+    bad_date = client.post(
+        "/api/correct",
+        json={"scan_id": scan_id, "field": "due_date", "value": "not-a-valid-date"},
+    )
+    assert bad_date.status_code == 400
+    assert main.scans[scan_id]["bill"]["due_date"] == "20 January 2027"
+    assert main.scans[scan_id].get("corrections", 0) == 0
+    assert "A" in main.scans[scan_id]["audio"]
+
+    from services import storage as real_storage
+
+    # 2. DB read failure when checking vote status fails closed (503) without mutation
+    monkeypatch.setattr(
+        main,
+        "get_evaluation",
+        lambda *a, **k: (_ for _ in ()).throw(StorageError("db read down")),
+    )
+    db_read_err = client.post(
+        "/api/correct",
+        json={"scan_id": scan_id, "field": "total_amount", "value": 1600},
+    )
+    assert db_read_err.status_code == 503
+    assert main.scans[scan_id]["bill"]["total_amount"] == 1500
+    assert main.scans[scan_id].get("corrections", 0) == 0
+    assert "A" in main.scans[scan_id]["audio"]
+
+    monkeypatch.setattr(main, "get_evaluation", real_storage.get_evaluation)
+
+    # 3. DB write failure leaves live in-memory bill, correction count, summary, and audio cache intact
+    monkeypatch.setattr(
+        main,
+        "update_evaluation_state",
+        lambda *a, **k: (_ for _ in ()).throw(StorageError("db write down")),
+    )
+    db_write_err = client.post(
+        "/api/correct",
+        json={"scan_id": scan_id, "field": "total_amount", "value": 1600},
+    )
+    assert db_write_err.status_code == 503
+    assert main.scans[scan_id]["bill"]["total_amount"] == 1500
+    assert main.scans[scan_id]["summary"] == orig_summary
+    assert main.scans[scan_id].get("corrections", 0) == 0
+    assert "A" in main.scans[scan_id]["audio"]
+
+    # 4. Restore DB write, but simulate Mayura outage during correction -> atomic fallback without mislabeling
+    monkeypatch.setattr(main, "update_evaluation_state", real_storage.update_evaluation_state)
+    monkeypatch.setattr(
+        main,
+        "post",
+        lambda path, body: (_ for _ in ()).throw(HTTPException(502, "Mayura down")),
+    )
+    corr_fallback = client.post(
+        "/api/correct",
+        json={"scan_id": scan_id, "field": "due_date", "value": "2027-01-25"},
+    )
+    assert corr_fallback.status_code == 200
+    cb = corr_fallback.json()
+    assert cb["bill"]["due_date"] == "2027-01-25"
+    assert cb["effective_language"] == "en-IN"
+    assert cb["translation"]["fallback"] is True
+    assert cb["voice_lab"] is False
+    assert main.scans[scan_id]["corrections"] == 1
+    assert main.scans[scan_id]["audio"] == {}
+
+

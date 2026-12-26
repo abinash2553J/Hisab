@@ -162,3 +162,82 @@ def test_feedback_submission_rate_limit_and_forged_id_rejection(fb_client, monke
     # 3rd attempt within the hour hits feedback rate limit
     r3 = fb_client.post("/api/feedback", json=_vote_payload("forged-id-3"))
     assert r3.status_code == 429
+
+
+def test_consent_retention_and_complete_script_deletion(fb_client, monkeypatch):
+    from pathlib import Path
+    from services.storage import StorageError, list_votes
+
+    # 1. Checkbox label describes local retention, not sending to Sarvam
+    html = (Path(__file__).parent.parent / "static" / "index.html").read_text(encoding="utf-8")
+    assert "Allow Hisab to retain the spoken explanation text locally" in html
+    assert "Share the spoken text with Sarvam" not in html
+    assert "Methodological note:" in html
+
+    # 2. New scan never stores spoken script in SQLite before consent
+    s_no_consent = fb_client.post(
+        "/api/scan",
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
+        data={"output_language": "en-IN"},
+    ).json()
+    ev_row = get_evaluation(main.DB_PATH, s_no_consent["scan_id"])
+    assert ev_row is not None
+    assert ev_row["summary"] is None
+
+    # 3. Vote without consent stores no script in DB or JSONL
+    v1 = fb_client.post("/api/feedback", json=_vote_payload(s_no_consent["scan_id"], "A"))
+    assert v1.status_code == 200
+    votes = list_votes(main.DB_PATH)
+    assert len(votes) == 1 and votes[0]["script"] is None
+    assert s_no_consent["summary"] not in main.LOG.read_text(encoding="utf-8")
+
+    # 4. Unvoted scan deletion completely removes evaluation row
+    s_unvoted = fb_client.post(
+        "/api/scan",
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
+        data={"output_language": "en-IN"},
+    ).json()
+    assert fb_client.delete(f"/api/scan/{s_unvoted['scan_id']}").status_code == 200
+    assert get_evaluation(main.DB_PATH, s_unvoted["scan_id"]) is None
+
+    # 5. Vote WITH consent stores script, and DELETE scrubs script from DB AND JSONL
+    s_consented = fb_client.post(
+        "/api/scan",
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
+        data={"output_language": "en-IN"},
+    ).json()
+    cid = s_consented["scan_id"]
+    consented_payload = {**_vote_payload(cid, "B"), "share_script": True}
+    assert fb_client.post("/api/feedback", json=consented_payload).status_code == 200
+
+    votes_before = {v["evaluation_id"]: v for v in list_votes(main.DB_PATH)}
+    assert votes_before[cid]["script"] == s_consented["summary"]
+    assert s_consented["summary"] in main.LOG.read_text(encoding="utf-8")
+
+    # Failed delete does NOT falsely report success
+    monkeypatch.setattr(
+        main,
+        "scrub_jsonl_script",
+        lambda *a, **k: (_ for _ in ()).throw(StorageError("disk full")),
+    )
+    failed_del = fb_client.delete(f"/api/scan/{cid}")
+    assert failed_del.status_code == 503
+    from services import storage as real_storage
+
+    monkeypatch.setattr(main, "scrub_jsonl_script", real_storage.scrub_jsonl_script)
+
+    # Real delete scrubs script from BOTH feedback_votes and results.jsonl
+    ok_del = fb_client.delete(f"/api/scan/{cid}")
+    assert ok_del.status_code == 200
+    votes_after = {v["evaluation_id"]: v for v in list_votes(main.DB_PATH)}
+    assert votes_after[cid]["script"] is None
+    assert get_evaluation(main.DB_PATH, cid)["summary"] is None
+    assert s_consented["summary"] not in main.LOG.read_text(encoding="utf-8")
+
+    # Aggregate results never expose scripts
+    agg = fb_client.get(
+        "/api/results", headers={"X-Admin-Token": "admin-secret-token"}
+    )
+    assert agg.status_code == 200
+    assert s_consented["summary"] not in agg.text
+

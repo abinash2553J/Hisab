@@ -630,6 +630,13 @@ select {
   color: var(--color-forest);
 }
 
+.math-card.is-review {
+  border: 1.5px dashed var(--color-warn);
+  border-left: 5px solid var(--color-warn);
+  background: var(--color-warn-tint);
+  color: var(--color-warn-deep);
+}
+
 .math-card.is-mismatch {
   border-color: rgba(184, 44, 25, 0.38);
   border-left-color: var(--color-error);

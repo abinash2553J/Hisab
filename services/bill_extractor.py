@@ -118,34 +118,70 @@ def assess_confidence(bill: dict, annotations: dict | None) -> dict:
     charges_conf = []
     for idx, ch in enumerate(bill.get("charges") or []):
         n = charge_notes[idx] if idx < len(charge_notes) and isinstance(charge_notes[idx], dict) else {}
-        amt_n = n.get("amount") if isinstance(n.get("amount"), dict) else {}
-        desc_n = n.get("description") if isinstance(n.get("description"), dict) else {}
-        scores = [
-            float(s)
-            for s in (amt_n.get("confidence"), desc_n.get("confidence"), n.get("confidence"))
-            if isinstance(s, (int, float)) and not isinstance(s, bool)
-        ]
-        min_score = min(scores) if scores else None
+        has_amt_sub = isinstance(n.get("amount"), dict)
+        has_desc_sub = isinstance(n.get("description"), dict)
+        amt_n = n.get("amount") if has_amt_sub else {}
+        desc_n = n.get("description") if has_desc_sub else {}
+        row_score = n.get("confidence") if isinstance(n.get("confidence"), (int, float)) and not isinstance(n.get("confidence"), bool) else None
+
+        amt_score = (
+            float(amt_n["confidence"])
+            if isinstance(amt_n.get("confidence"), (int, float)) and not isinstance(amt_n.get("confidence"), bool)
+            else (float(row_score) if row_score is not None else None)
+        )
+        desc_score = (
+            float(desc_n["confidence"])
+            if isinstance(desc_n.get("confidence"), (int, float)) and not isinstance(desc_n.get("confidence"), bool)
+            else (float(row_score) if row_score is not None else None)
+        )
+
+        needed_scores: list[float | None] = []
+        if ch.get("amount") is not None:
+            needed_scores.append(amt_score)
+        if ch.get("description"):
+            # Require description score if sub-annotations are structured or row_score exists; missing score stays unknown.
+            if has_desc_sub or not has_amt_sub:
+                needed_scores.append(desc_score)
+
         has_val = ch.get("amount") is not None or bool(ch.get("description"))
-        tier = confidence_tier(ch.get("amount") if ch.get("amount") is not None else ch.get("description"), min_score) if has_val else "unknown"
+        if not has_val or not needed_scores or any(s is None for s in needed_scores):
+            min_score = min((s for s in needed_scores if s is not None), default=None)
+            tier = "unknown"
+        else:
+            min_score = min(s for s in needed_scores if s is not None)
+            tier = confidence_tier(
+                ch.get("amount") if ch.get("amount") is not None else ch.get("description"),
+                min_score,
+            )
         has_src = _has_bbox(amt_n) or _has_bbox(desc_n) or _has_bbox(n)
-        charges_conf.append({"tier": tier, "score": min_score, "has_source": has_src})
+        charges_conf.append(
+            {
+                "tier": tier,
+                "score": min_score,
+                "amount_tier": confidence_tier(ch.get("amount"), amt_score),
+                "description_tier": confidence_tier(ch.get("description"), desc_score),
+                "has_source": has_src,
+            }
+        )
 
     attention = []
     for crit in CRITICAL_FIELDS:
         info = fields.get(crit, {})
         val = bill.get(crit)
-        if val is not None and info.get("tier") in ("low", "review"):
+        if val is not None and info.get("tier") in ("low", "review", "unknown"):
+            tier_val = info["tier"]
+            if tier_val == "low":
+                msg = f"Low confidence on {crit.replace('_', ' ')}; verify against the printed bill."
+            elif tier_val == "review":
+                msg = f"Review recommended for {crit.replace('_', ' ')}."
+            else:
+                msg = f"Confidence unavailable for {crit.replace('_', ' ')}; review on the printed bill."
             attention.append(
                 {
                     "field": crit,
-                    "tier": info["tier"],
-                    "score": info["score"],
-                    "message": (
-                        f"Low confidence on {crit.replace('_', ' ')}; verify against the printed bill."
-                        if info["tier"] == "low"
-                        else f"Review recommended for {crit.replace('_', ' ')}."
-                    ),
+                    "tier": tier_val,
+                    "score": info.get("score"),
+                    "message": msg,
                 }
             )
 
@@ -153,6 +189,93 @@ def assess_confidence(bill: dict, annotations: dict | None) -> dict:
         "fields": fields,
         "charges": charges_conf,
         "attention": attention,
+    }
+
+
+def evaluate_reconciliation(
+    bill: dict,
+    arithmetic: dict,
+    confidence: dict | None,
+    edited_fields: set[str] | None = None,
+) -> dict:
+    edited = edited_fields or set()
+    conf = confidence or {}
+    f_conf = conf.get("fields") or {}
+    c_conf = conf.get("charges") or []
+
+    ver = arithmetic.get("verification") or "INSUFFICIENT_DATA"
+    if ver == "INSUFFICIENT_DATA":
+        return {
+            "arithmetic": arithmetic,
+            "confidence_review": {
+                "status": "INSUFFICIENT_DATA",
+                "fields": [],
+                "reason": arithmetic.get("explanation") or "Insufficient data to reconcile.",
+            },
+            "display_status": "INSUFFICIENT_DATA",
+        }
+
+    flagged: list[str] = []
+    if "total_amount" not in edited:
+        total_tier = (f_conf.get("total_amount") or {}).get("tier", "unknown")
+        if total_tier != "high":
+            flagged.append("total_amount")
+
+    src = arithmetic.get("source")
+    if src == "charges":
+        charges = bill.get("charges") or []
+        for idx in arithmetic.get("used_charge_indices") or []:
+            info = c_conf[idx] if idx < len(c_conf) else {}
+            ch = charges[idx] if idx < len(charges) else {}
+            amt_tier = info.get("amount_tier", info.get("tier", "unknown"))
+            desc_tier = info.get("description_tier", "high")
+            if amt_tier != "high":
+                flagged.append(f"charges.{idx}.amount")
+            if ch.get("description") and desc_tier != "high":
+                flagged.append(f"charges.{idx}.description")
+    elif src == "top_level":
+        for fld in arithmetic.get("used_fields") or []:
+            if fld in edited:
+                continue
+            tier = (f_conf.get(fld) or {}).get("tier", "unknown")
+            if tier != "high":
+                flagged.append(fld)
+
+    if ver == "MISMATCH":
+        return {
+            "arithmetic": arithmetic,
+            "confidence_review": {
+                "status": "REVIEW_REQUIRED" if flagged else "HIGH_CONFIDENCE",
+                "fields": flagged,
+                "reason": (
+                    "Arithmetic discrepancy detected, and one or more participating values also have low or unknown OCR confidence."
+                    if flagged
+                    else "All values used in the discrepancy check have high OCR confidence."
+                ),
+            },
+            "display_status": "MISMATCH",
+        }
+
+    # ver == "MATCH"
+    if flagged:
+        return {
+            "arithmetic": arithmetic,
+            "confidence_review": {
+                "status": "REVIEW_REQUIRED",
+                "fields": flagged,
+                "reason": "Extracted values add up, but one or more figures used in the calculation have low or unknown OCR confidence and need review on the source bill.",
+            },
+            "display_status": "REVIEW_REQUIRED",
+        }
+
+    return {
+        "arithmetic": arithmetic,
+        "confidence_review": {
+            "status": "HIGH_CONFIDENCE",
+            "fields": [],
+            "reason": "Extracted line items add up within tolerance and all participating figures have high OCR confidence.",
+        },
+        "display_status": "ARITHMETIC_MATCH",
     }
 
 
@@ -327,16 +450,25 @@ def build_summary_segments(
             }
         )
 
-    # Calculation verification
+    # Calculation verification (distinguish arithmetic reconciliation from source-value confidence)
     if isinstance(math, dict):
         ver = math.get("verification")
+        disp = math.get("display_status")
         if ver == "MATCH":
-            out.append(
-                {
-                    "field": "math",
-                    "text": "The printed charges add up to the total payable.",
-                }
-            )
+            if disp == "REVIEW_REQUIRED":
+                out.append(
+                    {
+                        "field": "math",
+                        "text": "The extracted charges add up to the total, but some numbers need review on the original bill.",
+                    }
+                )
+            else:
+                out.append(
+                    {
+                        "field": "math",
+                        "text": "The extracted charges reconcile with the printed total.",
+                    }
+                )
         elif ver == "MISMATCH":
             diff = abs(math.get("difference") or 0)
             out.append(

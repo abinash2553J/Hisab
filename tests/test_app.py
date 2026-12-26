@@ -430,7 +430,9 @@ def test_correction_limit_and_unchanged_noop(client):
 
 
 def test_segments_follow_bill_order(client):
-    math_res = main.verify_bill(SAMPLE_BILL)
+    raw_math = main.verify_bill(SAMPLE_BILL)
+    rec = main.evaluate_reconciliation(SAMPLE_BILL, raw_math, main.assess_confidence(SAMPLE_BILL, {}))
+    math_res = {**raw_math, "display_status": rec["display_status"], "confidence_review": rec["confidence_review"]}
     segs = main.segments(SAMPLE_BILL, math=math_res)
     assert [s["field"] for s in segs] == [
         "provider",

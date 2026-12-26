@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -58,10 +59,20 @@ def init_db(db_path: Path) -> None:
                 voice_a TEXT,
                 voice_b TEXT,
                 summary TEXT,
+                translation_ok INTEGER NOT NULL DEFAULT 1,
                 voted INTEGER NOT NULL DEFAULT 0
             )
             """
         )
+        # Ensure migration for existing local DBs created before translation_ok existed
+        cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(evaluations)").fetchall()
+        }
+        if "translation_ok" not in cols:
+            conn.execute(
+                "ALTER TABLE evaluations ADD COLUMN translation_ok INTEGER NOT NULL DEFAULT 1"
+            )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS feedback_votes (
@@ -125,18 +136,19 @@ def create_evaluation(
     doc_lang: str,
     models: dict[str, str],
     voices: dict[str, str],
-    summary: str,
+    translation_ok: bool = True,
 ) -> None:
     init_db(db_path)
     with _connect(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            # Never persist spoken summary text before explicit user retention consent.
             conn.execute(
                 """
                 INSERT INTO evaluations (
                     evaluation_id, created_at, output_lang, doc_lang,
-                    model_a, model_b, voice_a, voice_b, summary, voted
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                    model_a, model_b, voice_a, voice_b, summary, translation_ok, voted
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0)
                 """,
                 (
                     evaluation_id,
@@ -147,7 +159,7 @@ def create_evaluation(
                     models.get("B"),
                     voices.get("A"),
                     voices.get("B"),
-                    summary,
+                    1 if translation_ok else 0,
                 ),
             )
             conn.execute("COMMIT")
@@ -156,30 +168,102 @@ def create_evaluation(
             raise
 
 
-def update_evaluation_summary(db_path: Path, evaluation_id: str, summary: str) -> None:
+def update_evaluation_state(
+    db_path: Path,
+    evaluation_id: str,
+    *,
+    translation_ok: bool = True,
+    voices: dict[str, str] | None = None,
+) -> None:
     init_db(db_path)
     with _connect(db_path) as conn:
-        conn.execute(
-            "UPDATE evaluations SET summary = ? WHERE evaluation_id = ? AND voted = 0",
-            (summary, evaluation_id),
-        )
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if voices is not None:
+                conn.execute(
+                    """
+                    UPDATE evaluations
+                    SET summary = NULL, translation_ok = ?, voice_a = ?, voice_b = ?
+                    WHERE evaluation_id = ? AND voted = 0
+                    """,
+                    (
+                        1 if translation_ok else 0,
+                        voices.get("A"),
+                        voices.get("B"),
+                        evaluation_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE evaluations
+                    SET summary = NULL, translation_ok = ?
+                    WHERE evaluation_id = ? AND voted = 0
+                    """,
+                    (1 if translation_ok else 0, evaluation_id),
+                )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
 
 def delete_evaluation(db_path: Path, evaluation_id: str) -> bool:
     init_db(db_path)
     with _connect(db_path) as conn:
-        cur = conn.execute(
-            "DELETE FROM evaluations WHERE evaluation_id = ? AND voted = 0",
-            (evaluation_id,),
-        )
-        if cur.rowcount > 0:
-            return True
-        # Scrub stored summary even if already voted
-        cur2 = conn.execute(
-            "UPDATE evaluations SET summary = NULL WHERE evaluation_id = ?",
-            (evaluation_id,),
-        )
-        return cur2.rowcount > 0
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur_del = conn.execute(
+                "DELETE FROM evaluations WHERE evaluation_id = ? AND voted = 0",
+                (evaluation_id,),
+            )
+            if cur_del.rowcount > 0:
+                conn.execute("COMMIT")
+                return True
+
+            cur_ev = conn.execute(
+                "UPDATE evaluations SET summary = NULL WHERE evaluation_id = ?",
+                (evaluation_id,),
+            )
+            cur_fb = conn.execute(
+                "UPDATE feedback_votes SET script = NULL WHERE evaluation_id = ?",
+                (evaluation_id,),
+            )
+            conn.execute("COMMIT")
+            return (cur_ev.rowcount + cur_fb.rowcount) > 0
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+
+def scrub_jsonl_script(log_path: Path, evaluation_id: str) -> bool:
+    if not log_path.exists():
+        return False
+    try:
+        raw_lines = log_path.read_text(encoding="utf-8").splitlines()
+        changed = False
+        kept: list[str] = []
+        for line in raw_lines:
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                kept.append(line)
+                continue
+            if isinstance(rec, dict) and rec.get("evaluation_id") == evaluation_id:
+                if "script" in rec:
+                    rec = {k: v for k, v in rec.items() if k != "script"}
+                    changed = True
+            kept.append(json.dumps(rec, ensure_ascii=False))
+        if changed:
+            tmp_path = log_path.with_name(f"{log_path.name}.tmp")
+            payload = ("\n".join(kept) + "\n") if kept else ""
+            tmp_path.write_text(payload, encoding="utf-8")
+            os.replace(tmp_path, log_path)
+        return changed
+    except OSError as exc:
+        raise StorageError("Failed to scrub legacy JSONL log") from exc
 
 
 def get_evaluation(db_path: Path, evaluation_id: str) -> dict | None:
@@ -201,7 +285,7 @@ def record_vote(
     caught: dict,
     ratings: dict,
     comment: str,
-    share_script: bool,
+    consented_script: str | None = None,
     allowed_models: set[str],
     allowed_languages: set[str],
 ) -> dict[str, str]:
@@ -219,6 +303,11 @@ def record_vote(
             if int(ev["voted"]) != 0:
                 conn.execute("ROLLBACK")
                 raise DuplicateVoteError("You've already voted on this bill.")
+            if int(ev["translation_ok"] if "translation_ok" in ev.keys() else 1) == 0:
+                conn.execute("ROLLBACK")
+                raise ValueError(
+                    "Voice evaluation is unavailable while fallback language audio is active. Retry translation first."
+                )
             if not ev["model_b"]:
                 conn.execute("ROLLBACK")
                 raise KeyError("Voice comparison is disabled.")
@@ -241,7 +330,11 @@ def record_vote(
                 conn.execute("ROLLBACK")
                 raise DuplicateVoteError("You've already voted on this bill.")
 
-            script_val = ev["summary"] if share_script else None
+            script_val = (
+                consented_script.strip()[:900]
+                if isinstance(consented_script, str) and consented_script.strip()
+                else None
+            )
             conn.execute(
                 """
                 INSERT INTO feedback_votes (

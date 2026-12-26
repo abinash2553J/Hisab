@@ -117,3 +117,87 @@ def test_to_decimal_and_classify_helpers():
     assert to_decimal("") is None
     assert classify_charge("Prompt Payment Rebate", "extra") == "discount"
     assert classify_charge("Electricity Duty @ 4%", None) == "tax"
+    assert classify_charge("Subtotal (excl. tax)", None) == "subtotal_pre_tax"
+    assert classify_charge("Subtotal (incl. GST)", None) == "subtotal_tax_inclusive"
+
+
+def test_pre_tax_subtotal_plus_separate_tax_line_matches():
+    charges = [
+        {"description": "Subtotal (excl. tax)", "amount": 1000},
+        {"description": "Electricity Duty", "amount": 180, "kind": "tax"},
+    ]
+    res = verify_bill(charges, 1180)
+    assert res["verification"] == "MATCH"
+    assert res["calculated_total"] == 1180
+    assert res["difference"] == 0
+    assert res["excluded_lines"] == []
+
+
+def test_tax_inclusive_subtotal_plus_separate_tax_line_does_not_double_count():
+    charges = [
+        {"description": "Subtotal (incl. tax)", "amount": 1180},
+        {"description": "Electricity Duty", "amount": 180, "kind": "tax"},
+    ]
+    res = verify_bill(charges, 1180)
+    assert res["verification"] == "MATCH"
+    assert res["calculated_total"] == 1180
+    assert res["difference"] == 0
+    assert res["excluded_lines"] == [
+        {"description": "Electricity Duty", "reason": "tax_included_in_subtotal"}
+    ]
+
+
+def test_ambiguous_generic_subtotal_plus_tax_returns_insufficient_data():
+    charges = [
+        {"description": "Total Current Charges", "amount": 1000},
+        {"description": "Electricity Duty", "amount": 180, "kind": "tax"},
+    ]
+    res = verify_bill(charges, 1180)
+    assert res["verification"] == "INSUFFICIENT_DATA"
+    assert res["status"] == "unknown"
+    assert res["calculated_total"] is None
+    assert "ambiguous" in res["explanation"].lower()
+
+
+def test_structured_fields_disambiguate_subtotal_plus_tax_when_provided():
+    bill = {
+        "energy_charges": 900,
+        "fixed_charges": 100,
+        "taxes": 180,
+        "total_amount": 1180,
+        "charges": [
+            {"description": "Total Current Charges", "amount": 1000},
+            {"description": "Electricity Duty", "amount": 180, "kind": "tax"},
+        ],
+    }
+    res = verify_bill(bill)
+    assert res["verification"] == "MATCH"
+    assert res["calculated_total"] == 1180
+
+
+def test_multiple_unclassified_subtotals_return_insufficient_data():
+    charges = [
+        {"description": "Sub Total A", "amount": 1000},
+        {"description": "Current Month Total", "amount": 1180},
+    ]
+    res = verify_bill(charges, 1180)
+    assert res["verification"] == "INSUFFICIENT_DATA"
+    assert res["calculated_total"] is None
+
+
+def test_paired_pre_tax_and_tax_inclusive_subtotals_reconcile_cleanly():
+    charges = [
+        {"description": "Pre-tax subtotal", "amount": 1000},
+        {"description": "Electricity Duty", "amount": 180, "kind": "tax"},
+        {"description": "Tax-inclusive subtotal", "amount": 1180},
+    ]
+    res = verify_bill(charges, 1180)
+    assert res["verification"] == "MATCH"
+    assert res["calculated_total"] == 1180
+    assert res["excluded_lines"] == [
+        {
+            "description": "Tax-inclusive subtotal",
+            "reason": "tax_inclusive_subtotal_covered_by_pre_tax_and_tax",
+        }
+    ]
+

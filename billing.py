@@ -5,16 +5,23 @@ from decimal import Decimal
 from services.bill_calculator import classify_charge, to_decimal, verify_bill
 
 
-def days_left(due: str | None, today: date) -> int | None:
+def parse_unambiguous_date(due: str | None) -> date | None:
     if not isinstance(due, str):
         return None
-    due = re.sub(r"(?<=\d)(st|nd|rd|th)\b", "", due.strip(), flags=re.IGNORECASE)
-    for fmt in ("%d %B %Y", "%d %b %Y"):
+    cleaned = re.sub(r"(?<=\d)(st|nd|rd|th)\b", "", due.strip(), flags=re.IGNORECASE)
+    if not cleaned:
+        return None
+    for fmt in ("%d %B %Y", "%d %b %Y", "%Y-%m-%d"):
         try:
-            return (datetime.strptime(due, fmt).date() - today).days
+            return datetime.strptime(cleaned, fmt).date()
         except ValueError:
             pass
     return None
+
+
+def days_left(due: str | None, today: date) -> int | None:
+    parsed = parse_unambiguous_date(due)
+    return (parsed - today).days if parsed is not None else None
 
 
 def check_total(charges: list | dict | None, total=None) -> dict:

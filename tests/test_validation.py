@@ -24,7 +24,7 @@ from services.upload_validator import (
     UploadValidationError,
     validate_upload_bytes,
 )
-from tests.helpers import VALID_JPEG, VALID_PNG, make_png_bytes, make_wav_b64
+from tests.helpers import VALID_JPEG, VALID_PNG, VALID_WEBP, make_png_bytes, make_wav_b64
 
 
 @pytest.fixture
@@ -109,6 +109,47 @@ def test_disguised_filename_and_mime_sanitized_from_actual_magic_bytes(client):
     assert res_jpg.status_code == 200
     assert client.captured["name"] == "bill.jpg"
     assert client.captured["mime"] == "image/jpeg"
+
+    res_webp = client.post(
+        "/api/scan",
+        files={"file": ("photo.jpg", VALID_WEBP, "image/jpeg")},
+        data={"output_language": "en-IN"},
+    )
+    assert res_webp.status_code == 200
+    assert client.captured["name"] == "bill.webp"
+    assert client.captured["mime"] == "image/webp"
+
+
+def test_corrupt_compressed_pixel_streams_and_decompression_bombs_rejected(monkeypatch):
+    from PIL import Image
+    import services.upload_validator as uv
+
+    # 1. Valid PNG header, corrupted compressed IDAT stream
+    idat_idx = VALID_PNG.index(b"IDAT")
+    corrupt_png = (
+        VALID_PNG[: idat_idx + 6]
+        + bytes([VALID_PNG[idat_idx + 6] ^ 0xFF, VALID_PNG[idat_idx + 7] ^ 0xFF])
+        + VALID_PNG[idat_idx + 8 :]
+    )
+    with pytest.raises(UploadValidationError):
+        validate_upload_bytes(corrupt_png)
+
+    # 2. Valid JPEG header, truncated/corrupted entropy scan data
+    sos_idx = VALID_JPEG.index(b"\xff\xda")
+    corrupt_jpeg = VALID_JPEG[: sos_idx + 6] + b"\xff\x00\xff\xff"
+    with pytest.raises(UploadValidationError):
+        validate_upload_bytes(corrupt_jpeg)
+
+    # 3. Valid WebP header, corrupted VP8L bitstream
+    corrupt_webp = VALID_WEBP[:-8] + b"\xff\xff\xff\xff\x00\x00\x00\x00"
+    with pytest.raises(UploadValidationError):
+        validate_upload_bytes(corrupt_webp)
+
+    # 4. DecompressionBombWarning is treated as a rejected upload
+    monkeypatch.setattr(uv, "MAX_IMAGE_PIXELS", 200)
+    with pytest.raises(UploadValidationError, match="25 MP"):
+        # 24x24 = 576 pixels > 200 triggers Pillow DecompressionBombWarning / Error
+        validate_upload_bytes(VALID_PNG)
 
 
 def test_excessive_image_dimensions_rejected():
@@ -229,3 +270,50 @@ def test_database_failure_returns_safe_503(client, monkeypatch):
     )
     assert res.status_code == 503
     assert "/secret/path" not in res.text
+
+
+def test_dotenv_loaded_before_settings_and_precedence_and_validation(tmp_path):
+    from services.config import ConfigError, load_settings, parse_tts_models
+
+    # 1. HISAB_DB_PATH in .env is honored when absent from process environment
+    (tmp_path / ".env").write_text(
+        "HISAB_DB_PATH=custom_data/my_hisab.sqlite\nDAILY_LIMIT=22\nSARVAM_API_KEY=from-dotenv\n",
+        encoding="utf-8",
+    )
+    s1 = load_settings(tmp_path, environ={})
+    assert s1["db_path"] == tmp_path / "custom_data" / "my_hisab.sqlite"
+    assert s1["daily_limit"] == 22
+    assert s1["sarvam_api_key"] == "from-dotenv"
+    assert s1["tts_models"] == ["bulbul:v4-flash", "bulbul:v4-pro"]
+
+    # 2. Process environment variables override .env
+    s2 = load_settings(
+        tmp_path,
+        environ={"HISAB_DB_PATH": str(tmp_path / "override.db"), "DAILY_LIMIT": "9"},
+    )
+    assert s2["db_path"] == tmp_path / "override.db"
+    assert s2["daily_limit"] == 9
+
+    # 3. Missing .env works cleanly when values come from process environment
+    empty_root = tmp_path / "no_dotenv_dir"
+    empty_root.mkdir()
+    s3 = load_settings(empty_root, environ={"SARVAM_API_KEY": "env-only"})
+    assert s3["db_path"] == empty_root / "hisab.db"
+    assert s3["sarvam_api_key"] == "env-only"
+
+    # 4. Invalid integer limits raise actionable ConfigError
+    for bad_env in (
+        {"DAILY_LIMIT": "abc"},
+        {"PER_IP_DAILY_LIMIT": "0"},
+        {"GLOBAL_DAILY_LIMIT": "-10"},
+        {"FEEDBACK_HOURLY_LIMIT": "not-an-int"},
+    ):
+        with pytest.raises(ConfigError):
+            load_settings(empty_root, environ=bad_env)
+
+    # 5. TTS_MODELS rejects unknown or duplicate models without silent substitution
+    with pytest.raises(ConfigError, match="Unsupported model"):
+        parse_tts_models("bulbul:v4-flash,bulbul:v3")
+    with pytest.raises(ConfigError, match="Duplicate model"):
+        parse_tts_models("bulbul:v4-flash,bulbul:v4-flash")
+
