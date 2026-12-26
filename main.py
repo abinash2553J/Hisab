@@ -1,42 +1,139 @@
-import base64, csv, datetime, io, json, os, random, re, secrets, textwrap, time, uuid, wave
+import base64, csv, datetime, inspect, io, json, os, random, re, secrets, textwrap, time, uuid, wave
 from pathlib import Path
 from typing import Literal
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sarvamai import SarvamAI
-from billing import check_total, compare_bills, days_left, to_decimal
+from billing import check_total, compare_bills, days_left, to_decimal, verify_bill
+from services.audio_utils import AudioValidationError, combine_wav_chunks
+from services.bill_extractor import (
+    assess_confidence,
+    build_summary_segments,
+    confidence_tier,
+    interpret_usage,
+    normalize_bill,
+)
+from services.storage import (
+    DuplicateVoteError,
+    EvaluationNotFoundError,
+    StorageError,
+    consume_rate_limit,
+    create_evaluation,
+    delete_evaluation,
+    get_evaluation,
+    init_db,
+    list_votes,
+    record_vote,
+    update_evaluation_summary,
+)
+from services.upload_validator import MAX_UPLOAD_BYTES, UploadValidationError, validate_upload_bytes
 
 ROOT = Path(__file__).parent
 LOG = ROOT / "results.jsonl"
+DB_PATH = Path(os.getenv("HISAB_DB_PATH", str(ROOT / "hisab.db")))
 STATIC_DIR = ROOT / "static"
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
 load_dotenv(ROOT / ".env")
 KEY = os.getenv("SARVAM_API_KEY", "")
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")
+MODELS = [
+    "bulbul:v4-flash",
+    "bulbul:v4-pro",
+]
 TTS_MODELS = [
     m.strip()
-    for m in (os.getenv("TTS_MODELS") or "bulbul:v4-flash,bulbul:v4-pro").split(",")
+    for m in (os.getenv("TTS_MODELS") or ",".join(MODELS)).split(",")
     if m.strip()
 ]
 client = SarvamAI(api_subscription_key=KEY)
 app = FastAPI()
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
+VOICE_CONFIG: dict[str, dict[str, str | None]] = {
+    "en-IN": {
+        "bulbul:v4-flash": "simran_en_customer",
+        "bulbul:v4-pro": "simran_en_customer",
+    },
+    "hi-IN": {
+        "bulbul:v4-flash": "aparna_hi_customer",
+        "bulbul:v4-pro": "aparna_hi_customer",
+    },
+    "od-IN": {
+        "bulbul:v4-flash": "ipsita_or_customer",
+        # bulbul:v4-pro has no _or_ persona IDs on Sarvam API yet; None omits speaker so Sarvam uses its cross-lingual od-IN default instead of a Hindi persona.
+        "bulbul:v4-pro": None,
+    },
+}
 VOICES = {
     "en-IN": "simran_en_customer",
     "hi-IN": "aparna_hi_customer",
-    "od-IN": "aparna_hi_customer",
+    "od-IN": "ipsita_or_customer",
 }
-DAILY_LIMIT = 15
+DOCUMENT_LANGUAGES = {
+    "auto": "indic",
+    "indic": "indic",
+    "en-IN": "en-IN",
+    "hi-IN": "hi-IN",
+    "od-IN": "od-IN",
+}
+_INDIC_SCRIPT_RE = re.compile(r"[\u0900-\u0DFF]")
+
+
+def validate_voice_config(config: dict[str, dict[str, str | None]] = VOICE_CONFIG) -> None:
+    for lang, mapping in config.items():
+        if not isinstance(mapping, dict) or not mapping:
+            raise ValueError(f"Missing model speaker mapping for {lang}")
+        for model_id, speaker in mapping.items():
+            if model_id not in MODELS:
+                raise ValueError(f"Unexpected model {model_id} in VOICE_CONFIG[{lang}]")
+            if lang == "od-IN" and isinstance(speaker, str) and "_hi_" in speaker:
+                raise ValueError(f"Hindi persona {speaker!r} cannot be assigned to Odia.")
+
+
+validate_voice_config()
+
+
+def resolve_speaker(lang: str, model: str) -> str | None:
+    if lang not in VOICE_CONFIG:
+        raise ValueError(f"Unsupported language: {lang}")
+    per_model = VOICE_CONFIG[lang]
+    if model not in per_model:
+        raise ValueError(f"Unsupported model {model} for {lang}")
+    speaker = per_model[model]
+    if lang == "od-IN" and isinstance(speaker, str) and "_hi_" in speaker:
+        raise ValueError(f"Hindi persona {speaker!r} cannot be assigned to Odia.")
+    return speaker
+DAILY_LIMIT = int(os.getenv("DAILY_LIMIT", "15"))
+PER_IP_DAILY_LIMIT = int(os.getenv("PER_IP_DAILY_LIMIT", str(DAILY_LIMIT)))
+GLOBAL_DAILY_LIMIT = int(os.getenv("GLOBAL_DAILY_LIMIT", "50"))
+FEEDBACK_HOURLY_LIMIT = int(os.getenv("FEEDBACK_HOURLY_LIMIT", "20"))
 MAX_SCANS = 50
 used = {}
-# shortcut: in-memory 50-scan cache clears on restart, move to shared store if running multiple workers
+# shortcut: in-memory 50-scan cache holds audio/annotations; evaluation IDs & votes persist in SQLite
 scans = {}
+
+
+def _client_ip(request: Request | None) -> str:
+    if request is None:
+        return "unknown"
+    if os.getenv("TRUST_PROXY_HEADERS") == "1":
+        fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if fwd:
+            return fwd[:64]
+    return (request.client.host if request.client else "unknown")[:64]
+
+
+def _require_admin(x_admin_token: str | None, authorization: str | None = None) -> None:
+    candidate = x_admin_token
+    if not candidate and authorization and authorization.lower().startswith("bearer "):
+        candidate = authorization[7:].strip()
+    if not ADMIN_TOKEN or not secrets.compare_digest(candidate or "", ADMIN_TOKEN):
+        raise HTTPException(403, "Admin token required.")
 
 
 def text_field(d):
@@ -50,13 +147,27 @@ def num_field(d):
 SCHEMA = {
     "type": "object",
     "properties": {
+        "bill_number": text_field("Bill or invoice number as printed"),
         "provider": text_field("Company that issued the bill"),
         "bill_date": text_field("Date the bill was issued, like 20 December 2026"),
-        "billing_period": text_field("Billing cycle or month covered, like November 2026"),
         "due_date": text_field("Last date to pay, like 15 January 2027"),
-        "units_kwh": num_field("Electricity units consumed in kWh, if printed"),
-        "total_amount": num_field("Total amount payable by the due date, in INR"),
+        "billing_period": text_field("Billing cycle or month covered, like November 2026"),
+        "billing_period_start": text_field("Start date of the billing period, if printed"),
+        "billing_period_end": text_field("End date of the billing period, if printed"),
+        "units_kwh": num_field("Electricity or service units consumed, if printed"),
+        "previous_reading": num_field("Previous meter reading, if printed"),
+        "current_reading": num_field("Current meter reading, if printed"),
+        "previous_units_kwh": num_field("Previous-period consumption in units/kWh, if printed"),
+        "unit_rate": num_field("Per-unit tariff rate in INR, if printed"),
+        "energy_charges": num_field("Energy or consumption charges total in INR, if printed"),
+        "fixed_charges": num_field("Fixed or demand charges total in INR, if printed"),
+        "taxes": num_field("Total taxes and electricity duty in INR, if printed"),
         "late_fee": num_field("Late payment charge printed on the bill, in INR"),
+        "discounts": num_field("Total discounts or rebates in INR, if printed"),
+        "previous_balance": num_field("Previous arrears or balance brought forward in INR, if printed"),
+        "payments_received": num_field("Payments received since last bill in INR, if printed"),
+        "adjustments": num_field("Net adjustments or rounding in INR, if printed"),
+        "total_amount": num_field("Total amount payable by the due date, in INR"),
         "charges": {
             "type": "array",
             "description": "Each charge line on the bill",
@@ -68,7 +179,7 @@ SCHEMA = {
                         "Amount in INR; negative for credits, rebates or discounts"
                     ),
                     "kind": text_field(
-                        "One word: basic, usage, tax, extra or credit. "
+                        "One word: basic, usage, tax, extra, credit, subtotal, balance, payment, discount or adjustment. "
                         "extra means add-ons, penalties, arrears or other fees; "
                         "credit means rebates, discounts or negative adjustments"
                     ),
@@ -79,18 +190,48 @@ SCHEMA = {
 }
 
 
-def extract(name, data, mime):
-    job = client.doc_ai.extract(
-        file=[(name, data, mime)], schema=json.dumps(SCHEMA), language="en-IN"
-    )
-    for _ in range(40):
-        status = client.doc_ai.get_status(job_id=job.job_id).status
-        if status in ("completed", "partially_completed"):
-            return client.doc_ai.get_results(job_id=job.job_id)
-        if status in ("failed", "rejected"):
-            break
-        time.sleep(3)
-    raise HTTPException(502, "Could not read the bill. Try a clearer photo.")
+def extract(name, data, mime, document_language: str = "en-IN"):
+    doc_lang = DOCUMENT_LANGUAGES.get(document_language)
+    if not doc_lang:
+        raise HTTPException(400, "Unsupported document language.")
+    if not KEY or not KEY.strip():
+        raise HTTPException(503, "AI service credentials are not configured.")
+    try:
+        job = client.doc_ai.extract(
+            file=[(name, data, mime)], schema=json.dumps(SCHEMA), language=doc_lang
+        )
+        for _ in range(40):
+            status = client.doc_ai.get_status(job_id=job.job_id).status
+            if status in ("completed", "partially_completed"):
+                return client.doc_ai.get_results(job_id=job.job_id)
+            if status in ("failed", "rejected"):
+                print("doc_ai_job_failed", status)
+                raise HTTPException(502, "Could not read the bill. Try a clearer photo.")
+            time.sleep(3)
+    except HTTPException:
+        raise
+    except httpx.TimeoutException:
+        print("doc_ai_timeout")
+        raise HTTPException(504, "Bill extraction timed out. Please try again.")
+    except Exception as exc:
+        code = getattr(exc, "status_code", None)
+        print("doc_ai_error", type(exc).__name__, code)
+        if code in (401, 403):
+            raise HTTPException(502, "Document AI authentication failed.")
+        if code == 429:
+            raise HTTPException(429, "Document AI rate limit reached. Please retry shortly.")
+        raise HTTPException(502, "Could not read the bill. Try a clearer photo.")
+    raise HTTPException(504, "Bill extraction timed out. Try a clearer photo.")
+
+
+def _call_extract(name: str, data: bytes, mime: str, document_language: str):
+    params = inspect.signature(extract).parameters
+    if len(params) >= 4 or any(
+        p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        for p in params.values()
+    ):
+        return extract(name, data, mime, document_language)
+    return extract(name, data, mime)
 
 
 def request_id(r) -> str | None:
@@ -109,81 +250,55 @@ def request_id(r) -> str | None:
 
 
 def post(path, body):
-    r = httpx.post(
-        f"https://api.sarvam.ai/{path}",
-        json=body,
-        headers={"api-subscription-key": KEY},
-        timeout=90,
-    )
+    if not KEY or not KEY.strip():
+        raise HTTPException(503, "AI service credentials are not configured.")
+    try:
+        r = httpx.post(
+            f"https://api.sarvam.ai/{path}",
+            json=body,
+            headers={"api-subscription-key": KEY},
+            timeout=90,
+        )
+    except httpx.TimeoutException:
+        print(path, "timeout")
+        raise HTTPException(504, "The AI service timed out. Please try again.")
+    except httpx.RequestError as exc:
+        print(path, "network_error", type(exc).__name__)
+        raise HTTPException(502, "Could not reach the AI service. Please try again.")
+
     if r.status_code != 200:
-        # Status and request ID only: error bodies can echo bill text.
+        # Status and request ID only: error bodies can echo bill text or headers.
         print(path, r.status_code, request_id(r))
+        if r.status_code in (401, 403):
+            raise HTTPException(502, "AI service authentication failed.")
+        if r.status_code == 429:
+            raise HTTPException(429, "AI service is busy right now. Please try again shortly.")
+        if r.status_code == 504:
+            raise HTTPException(504, "The AI service timed out. Please try again.")
+        if path == "translate":
+            raise HTTPException(502, "Could not translate the bill explanation.")
+        if path == "text-to-speech":
+            raise HTTPException(502, "Audio generation temporarily unavailable.")
         raise HTTPException(502, "Sarvam could not create the summary.")
-    return r.json()
+
+    try:
+        payload = r.json()
+    except ValueError:
+        print(path, "invalid_json", request_id(r))
+        raise HTTPException(502, "Received an invalid response from the AI service.")
+    if not isinstance(payload, dict):
+        raise HTTPException(502, "Received an invalid response from the AI service.")
+    return payload
 
 
-def segments(b: dict) -> list[dict]:
-    out = [
-        {
-            "field": "provider",
-            "text": f"This is your bill from {b.get('provider') or 'your provider'}.",
-        }
-    ]
-    total, due = b.get("total_amount"), b.get("due_date")
-    out.append(
-        {
-            "field": "total_amount",
-            "text": (
-                f"The total amount is {total} rupees."
-                if total is not None
-                else "I could not find the total amount."
-            ),
-        }
-    )
-    out.append(
-        {
-            "field": "due_date",
-            "text": f"Pay it by {due}." if due else "I could not find the due date.",
-        }
-    )
-    if b.get("late_fee") is not None:
-        out.append(
-            {
-                "field": "late_fee",
-                "text": f"If you pay late, the extra fee is {b['late_fee']} rupees.",
-            }
-        )
-    if b.get("billing_period"):
-        out.append(
-            {
-                "field": "billing_period",
-                "text": f"The billing period is {b['billing_period']}.",
-            }
-        )
-    if b.get("units_kwh") is not None:
-        out.append(
-            {
-                "field": "units_kwh",
-                "text": f"You used {b['units_kwh']} units.",
-            }
-        )
-    shown = 0
-    for i, c in enumerate(b.get("charges") or []):
-        if (c.get("kind") or "").lower() == "extra":
-            out.append(
-                {
-                    "field": f"charges.{i}",
-                    "text": f"Look carefully at {c.get('description')}, {c.get('amount')} rupees.",
-                }
-            )
-            shown += 1
-            if shown >= 4:
-                break
-    return out
+def segments(
+    b: dict, math: dict | None = None, confidence: dict | None = None
+) -> list[dict]:
+    return build_summary_segments(b, math=math, confidence=confidence)
 
 
-def summarise(b):
-    return " ".join(s["text"] for s in segments(b))[:900]
+def summarise(b: dict, math: dict | None = None, confidence: dict | None = None) -> str:
+    return " ".join(s["text"] for s in segments(b, math=math, confidence=confidence))[:900]
 
 
 def chunks(text, limit=450):
@@ -199,26 +314,51 @@ def chunks(text, limit=450):
 
 
 def speak(text, lang, model):
-    out = io.BytesIO()
-    with wave.open(out, "wb") as joined:
-        for i, part in enumerate(chunks(text)):
-            r = post(
-                "text-to-speech",
-                {
-                    "text": part,
-                    "language_code": lang,
-                    "model": model,
-                    "speaker": VOICES[lang],
-                    "pace": 0.9,
-                },
-            )
-            if r.get("warnings"):
-                print("text-to-speech warnings", model, r.get("request_id"))
-            with wave.open(io.BytesIO(base64.b64decode(r["audios"][0]))) as clip:
-                if i == 0:
-                    joined.setparams(clip.getparams())
-                joined.writeframes(clip.readframes(clip.getnframes()))
-    return base64.b64encode(out.getvalue()).decode()
+    speaker = resolve_speaker(lang, model)
+    parts = chunks(text)
+    if not parts:
+        raise AudioValidationError("Nothing to speak.")
+    raw_chunks: list[str] = []
+    for part in parts:
+        payload = {
+            "text": part,
+            "language_code": lang,
+            "model": model,
+            "pace": 0.9,
+        }
+        if speaker is not None:
+            payload["speaker"] = speaker
+        r = post("text-to-speech", payload)
+        if r.get("warnings"):
+            print("text-to-speech warnings", model, r.get("request_id"))
+        audios = r.get("audios") if isinstance(r, dict) else None
+        if not isinstance(audios, list) or not audios or not isinstance(audios[0], str):
+            raise AudioValidationError("Absent or malformed audio list in TTS response.")
+        raw_chunks.append(audios[0])
+    return combine_wav_chunks(raw_chunks)
+
+
+def speak_model(text: str, lang: str, model: str) -> dict:
+    try:
+        audio = speak(text, lang, model)
+        return {"model": model, "status": "success", "audio": audio}
+    except Exception as exc:
+        print("tts_model_failed", model, lang, type(exc).__name__)
+        return {
+            "model": model,
+            "status": "failed",
+            "audio": None,
+            "error": "Audio generation temporarily unavailable",
+        }
+
+
+def generate_voice_outputs(
+    text: str, lang: str, models: list[str] | None = None
+) -> list[dict]:
+    clips: list[dict] = []
+    for model in models if models is not None else TTS_MODELS:
+        clips.append(speak_model(text, lang, model))
+    return clips
 
 
 def get_scan(scan_id: str):
@@ -228,29 +368,59 @@ def get_scan(scan_id: str):
     return scan
 
 
-def translate_text(text: str, lang: str) -> str:
-    return post(
+def translate_text(text: str, target_lang: str, source_lang: str = "en-IN") -> str:
+    res = post(
         "translate",
         {
             "input": text,
-            "source_language_code": "en-IN",
-            "target_language_code": lang,
+            "source_language_code": source_lang,
+            "target_language_code": target_lang,
             "model": "mayura:v1",
             "mode": "formal",
         },
-    )["translated_text"]
+    )
+    translated = res.get("translated_text") if isinstance(res, dict) else None
+    if not isinstance(translated, str) or not translated.strip():
+        raise HTTPException(502, "Could not translate the bill explanation.")
+    return translated
 
 
-def build_segments(bill: dict, lang: str) -> list[dict]:
-    segs = segments(bill)
-    if lang == "en-IN" or not segs:
+def build_segments(
+    bill: dict,
+    output_lang: str,
+    document_lang: str = "en-IN",
+    math: dict | None = None,
+    confidence: dict | None = None,
+) -> list[dict]:
+    segs = segments(bill, math=math, confidence=confidence)
+    if not segs:
         return segs
-    batched = translate_text("\n".join(s["text"] for s in segs), lang)
+    combined = "\n".join(s["text"] for s in segs)
+    has_indic = bool(_INDIC_SCRIPT_RE.search(combined))
+    if output_lang == "en-IN":
+        if not has_indic:
+            return segs
+        src = document_lang if document_lang in ("hi-IN", "od-IN") else "auto"
+        return [
+            {
+                "field": s["field"],
+                "text": (
+                    translate_text(s["text"], "en-IN", src)
+                    if _INDIC_SCRIPT_RE.search(s["text"])
+                    else s["text"]
+                ),
+            }
+            for s in segs
+        ]
+
+    src = "auto" if (has_indic or document_lang not in ("en-IN",)) else "en-IN"
+    batched = translate_text(combined, output_lang, src)
     parts = [p.strip() for p in batched.splitlines() if p.strip()]
     if len(parts) == len(segs):
         return [{"field": s["field"], "text": t} for s, t in zip(segs, parts)]
     return [
-        {"field": s["field"], "text": translate_text(s["text"], lang)} for s in segs
+        {"field": s["field"], "text": translate_text(s["text"], output_lang, src)}
+        for s in segs
     ]
 
 
@@ -265,44 +435,100 @@ def scanner_app():
 
 
 @app.post("/api/scan")
-def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
-    if lang not in VOICES:
+def scan(
+    request: Request,
+    file: UploadFile = File(...),
+    lang: str | None = Form(None),
+    output_language: str | None = Form(None),
+    document_language: str = Form("en-IN"),
+):
+    out_lang = output_language or lang or "hi-IN"
+    if out_lang not in VOICE_CONFIG:
         raise HTTPException(400, "Unsupported language.")
-    data = file.file.read(5_000_001)
-    if len(data) > 5_000_000:
-        raise HTTPException(413, "Image is too large.")
-    today = datetime.datetime.now(IST).date()
-    if used.get(today, 0) >= DAILY_LIMIT:
+    if document_language not in DOCUMENT_LANGUAGES:
+        raise HTTPException(400, "Unsupported document language.")
+
+    try:
+        data = file.file.read(MAX_UPLOAD_BYTES + 1)
+    finally:
+        try:
+            file.file.close()
+        except Exception:
+            pass
+
+    try:
+        upload_meta = validate_upload_bytes(data)
+    except UploadValidationError as exc:
+        raise HTTPException(exc.status_code, str(exc))
+
+    now_ist = datetime.datetime.now(IST)
+    today = now_ist.date()
+    ip = _client_ip(request)
+    per_ip_limit = PER_IP_DAILY_LIMIT if PER_IP_DAILY_LIMIT != 15 else DAILY_LIMIT
+    global_limit = max(GLOBAL_DAILY_LIMIT, DAILY_LIMIT)
+    try:
+        exceeded = consume_rate_limit(
+            DB_PATH,
+            today.isoformat(),
+            [("global", global_limit), (f"ip:{ip}", per_ip_limit)],
+        )
+    except StorageError as exc:
+        print("storage_error", type(exc).__name__)
+        raise HTTPException(503, "Storage is temporarily unavailable. Please try again.")
+    if exceeded:
         raise HTTPException(429, "Today's demo limit is reached.")
     used[today] = used.get(today, 0) + 1
 
-    res = extract("bill.jpg", data, "image/jpeg")
-    bill = dict(res.result or {})
-    for k in (
-        "provider",
-        "bill_date",
-        "billing_period",
-        "due_date",
-        "units_kwh",
-        "total_amount",
-        "late_fee",
-    ):
-        bill.setdefault(k, None)
-    for k in ("units_kwh", "total_amount", "late_fee"):
-        if bill.get(k) == "":
-            bill[k] = None
-    segs = build_segments(bill, lang)
+    res = _call_extract(
+        upload_meta["safe_filename"],
+        data,
+        upload_meta["mime_type"],
+        document_language,
+    )
+    annotations = res.annotations or {}
+    bill = normalize_bill(res.result)
+    math_res = verify_bill(bill)
+    conf_res = assess_confidence(bill, annotations)
+    usage_res = interpret_usage(bill)
+    segs = build_segments(
+        bill, out_lang, document_language, math=math_res, confidence=conf_res
+    )
     summary = " ".join(s["text"] for s in segs)[:900]
 
-    pool = list(TTS_MODELS[:2])
+    valid_models = [m for m in TTS_MODELS if m in MODELS]
+    if not valid_models:
+        raise HTTPException(500, "No valid TTS models configured.")
+    pool = list(valid_models[:2])
     random.shuffle(pool)
     models = dict(zip(("A", "B"), pool))
+    voices_map = {
+        lbl: resolve_speaker(out_lang, m) or "model_default"
+        for lbl, m in models.items()
+    }
     scan_id = uuid.uuid4().hex
+    try:
+        create_evaluation(
+            DB_PATH,
+            evaluation_id=scan_id,
+            created_at=now_ist.isoformat(),
+            output_lang=out_lang,
+            doc_lang=document_language,
+            models=models,
+            voices=voices_map,
+            summary=summary,
+        )
+    except StorageError as exc:
+        print("storage_error", type(exc).__name__)
+        raise HTTPException(503, "Storage is temporarily unavailable. Please try again.")
+
     while len(scans) >= MAX_SCANS:
         scans.pop(next(iter(scans)))
     scans[scan_id] = {
         "bill": bill,
-        "lang": lang,
+        "notes": annotations,
+        "confidence": conf_res,
+        "lang": out_lang,
+        "document_language": document_language,
         "segments": segs,
         "summary": summary,
         "models": models,
@@ -311,18 +537,29 @@ def scan(file: UploadFile = File(...), lang: str = Form("hi-IN")):
     return {
         "scan_id": scan_id,
         "bill": bill,
-        "notes": res.annotations or {},
+        "notes": annotations,
+        "confidence": conf_res,
+        "usage": usage_res,
         "segments": segs,
         "summary": summary,
+        "output_language": out_lang,
+        "document_language": document_language,
         "days_left": days_left(bill.get("due_date"), today),
-        "math": check_total(bill.get("charges"), bill.get("total_amount")),
+        "math": math_res,
         "voice_lab": len(models) > 1,
     }
 
 
 @app.delete("/api/scan/{scan_id}")
 def delete_scan(scan_id: str):
-    if scans.pop(scan_id, None) is None:
+    in_mem = scans.pop(scan_id, None) is not None
+    in_db = False
+    try:
+        in_db = delete_evaluation(DB_PATH, scan_id)
+    except StorageError as exc:
+        print("storage_error", type(exc).__name__)
+        raise HTTPException(503, "Storage is temporarily unavailable. Please try again.")
+    if not in_mem and not in_db:
         raise HTTPException(404, "Scan the bill again.")
     return {"deleted": True}
 
@@ -346,6 +583,32 @@ class SpeakRequest(BaseModel):
     segment: int | None = None
 
 
+class VoicesRequest(BaseModel):
+    scan_id: str
+
+
+@app.post("/api/voices")
+def speak_voices(req: VoicesRequest):
+    scan = get_scan(req.scan_id)
+    text = " ".join(s["text"] for s in scan["segments"])[:900]
+    voices = {}
+    for label, model in scan["models"].items():
+        if label in scan["audio"]:
+            voices[label] = {"status": "success", "audio": scan["audio"][label]}
+            continue
+        res = speak_model(text, scan["lang"], model)
+        if res["status"] == "success":
+            scan["audio"][label] = res["audio"]
+            voices[label] = {"status": "success", "audio": res["audio"]}
+        else:
+            voices[label] = {
+                "status": "failed",
+                "audio": None,
+                "error": res["error"],
+            }
+    return {"voices": voices}
+
+
 @app.post("/api/speak")
 def speak_clip(req: SpeakRequest):
     scan = get_scan(req.scan_id)
@@ -362,7 +625,10 @@ def speak_clip(req: SpeakRequest):
         key = (req.label, req.segment)
         text = segs[req.segment]["text"]
     if key not in scan["audio"]:
-        scan["audio"][key] = speak(text, scan["lang"], model)
+        res = speak_model(text, scan["lang"], model)
+        if res["status"] != "success":
+            raise HTTPException(502, res["error"])
+        scan["audio"][key] = res["audio"]
     return {"audio": scan["audio"][key]}
 
 
@@ -378,7 +644,12 @@ class Correction(BaseModel):
 @app.post("/api/correct")
 def correct(req: Correction):
     scan = get_scan(req.scan_id)
-    if scan.get("voted"):
+    ev = None
+    try:
+        ev = get_evaluation(DB_PATH, req.scan_id)
+    except StorageError:
+        pass
+    if scan.get("voted") or (ev and int(ev.get("voted", 0)) != 0):
         raise HTTPException(409, "Cannot edit a bill after voting.")
     bill = scan["bill"]
     if req.field == "total_amount":
@@ -398,7 +669,7 @@ def correct(req: Correction):
     if unchanged:
         return {
             "bill": bill,
-            "math": check_total(bill.get("charges"), bill.get("total_amount")),
+            "math": verify_bill(bill),
             "days_left": days_left(bill.get("due_date"), today),
             "segments": scan["segments"],
             "summary": scan["summary"],
@@ -410,12 +681,35 @@ def correct(req: Correction):
 
     scan["corrections"] = scan.get("corrections", 0) + 1
     bill[req.field] = new_val
-    scan["segments"] = build_segments(bill, scan["lang"])
+    math_res = verify_bill(bill)
+    conf_res = dict(scan.get("confidence") or {})
+    if "fields" in conf_res and req.field in conf_res["fields"]:
+        conf_res["fields"] = {
+            **conf_res["fields"],
+            req.field: {"tier": "high", "score": 1.0, "has_source": conf_res["fields"][req.field].get("has_source", False)},
+        }
+        conf_res["attention"] = [
+            a for a in (conf_res.get("attention") or []) if a.get("field") != req.field
+        ]
+    scan["confidence"] = conf_res
+    scan["segments"] = build_segments(
+        bill,
+        scan["lang"],
+        scan.get("document_language", "en-IN"),
+        math=math_res,
+        confidence=conf_res,
+    )
     scan["summary"] = " ".join(s["text"] for s in scan["segments"])[:900]
     scan["audio"].clear()
+    try:
+        update_evaluation_summary(DB_PATH, req.scan_id, scan["summary"])
+    except StorageError as exc:
+        print("storage_error", type(exc).__name__)
     return {
         "bill": bill,
-        "math": check_total(bill.get("charges"), bill.get("total_amount")),
+        "math": math_res,
+        "confidence": conf_res,
+        "usage": interpret_usage(bill),
         "days_left": days_left(bill.get("due_date"), today),
         "segments": scan["segments"],
         "summary": scan["summary"],
@@ -427,6 +721,7 @@ class Caught(BaseModel):
     amount: bool = False
     date: bool = False
     names: bool = False
+    clarity: bool = False
 
 
 class CaughtPair(BaseModel):
@@ -461,54 +756,132 @@ class Feedback(BaseModel):
 
 
 @app.post("/api/feedback")
-def feedback(v: Feedback):
-    scan = get_scan(v.scan_id)
-    if scan.get("voted"):
-        raise HTTPException(409, "You've already voted on this bill.")
-    if "B" not in scan["models"]:
+def feedback(v: Feedback, request: Request):
+    now_ist = datetime.datetime.now(IST)
+    ip = _client_ip(request)
+    hour_key = now_ist.strftime("%Y-%m-%dT%H")
+    try:
+        exceeded = consume_rate_limit(
+            DB_PATH,
+            hour_key,
+            [(f"fb_ip:{ip}", FEEDBACK_HOURLY_LIMIT)],
+        )
+    except StorageError as exc:
+        print("storage_error", type(exc).__name__)
+        raise HTTPException(503, "Storage is temporarily unavailable. Please try again.")
+    if exceeded:
+        raise HTTPException(429, "Too many feedback submissions. Please try again later.")
+
+    caught_dump = v.caught.model_dump()
+    ratings_dump = v.ratings.model_dump()
+    clean_comment = v.comment.strip()[:300]
+
+    try:
+        revealed_models = record_vote(
+            DB_PATH,
+            evaluation_id=v.scan_id,
+            created_at=now_ist.isoformat(),
+            winner=v.winner,
+            caught=caught_dump,
+            ratings=ratings_dump,
+            comment=clean_comment,
+            share_script=v.share_script,
+            allowed_models=set(MODELS),
+            allowed_languages=set(VOICE_CONFIG.keys()),
+        )
+    except EvaluationNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except DuplicateVoteError as exc:
+        if v.scan_id in scans:
+            scans[v.scan_id]["voted"] = True
+        raise HTTPException(409, str(exc))
+    except KeyError:
         raise HTTPException(404, "Voice comparison is disabled.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except StorageError as exc:
+        print("storage_error", type(exc).__name__)
+        raise HTTPException(503, "Storage is temporarily unavailable. Please try again.")
+
+    if v.scan_id in scans:
+        scans[v.scan_id]["voted"] = True
+
+    ev = get_evaluation(DB_PATH, v.scan_id) or {}
+    out_lang = ev.get("output_lang") or (scans.get(v.scan_id) or {}).get("lang") or "en-IN"
     entry = {
-        "lang": scan["lang"],
-        "voice": VOICES[scan["lang"]],
-        "models": scan["models"],
+        "evaluation_id": v.scan_id,
+        "lang": out_lang,
+        "document_language": ev.get("doc_lang", "en-IN"),
+        "voice": VOICES.get(out_lang),
+        "voices": {"A": ev.get("voice_a"), "B": ev.get("voice_b")},
+        "models": revealed_models,
         "winner": v.winner,
-        "caught": v.caught.model_dump(),
-        "ratings": v.ratings.model_dump(),
-        "comment": v.comment.strip()[:300],
+        "caught": caught_dump,
+        "ratings": ratings_dump,
+        "comment": clean_comment,
     }
-    if v.share_script:
-        entry["script"] = scan["summary"]
-    with LOG.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    scan["voted"] = True
-    return {"models": scan["models"]}
+    if v.share_script and ev.get("summary"):
+        entry["script"] = ev["summary"]
+    try:
+        with LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    return {"evaluation_id": v.scan_id, "models": revealed_models}
+
+
+def _all_vote_records() -> list[dict]:
+    try:
+        db_rows = list_votes(DB_PATH)
+    except StorageError as exc:
+        print("storage_error", type(exc).__name__)
+        raise HTTPException(503, "Storage is temporarily unavailable. Please try again.")
+    seen_ids = {r["evaluation_id"] for r in db_rows if r.get("evaluation_id")}
+    if LOG.exists():
+        for line in LOG.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                v = json.loads(line)
+            except ValueError:
+                continue
+            ev_id = v.get("evaluation_id")
+            if ev_id and ev_id in seen_ids:
+                continue
+            db_rows.append(v)
+    return db_rows
 
 
 @app.get("/api/results")
-def results():
+def results(
+    x_admin_token: str | None = Header(None),
+    authorization: str | None = Header(None),
+):
+    _require_admin(x_admin_token, authorization)
     totals = {}
-    lines = LOG.read_text(encoding="utf-8").splitlines() if LOG.exists() else []
-    for line in lines:
-        if not line.strip():
-            continue
-        v = json.loads(line)
+    for v in _all_vote_records():
         if "models" in v:
             for label, model in v["models"].items():
+                if model not in MODELS or v.get("lang") not in VOICE_CONFIG:
+                    continue
                 t = totals.setdefault(
                     f"{model} {v['lang']}",
-                    {"votes": 0, "preferred": 0, "amount": 0, "date": 0, "names": 0},
+                    {"votes": 0, "preferred": 0, "amount": 0, "date": 0, "names": 0, "clarity": 0},
                 )
                 t["votes"] += 1
                 t["preferred"] += int(v.get("winner") == label)
-                for k in ("amount", "date", "names"):
-                    t[k] += int(bool(v["caught"][label][k]))
+                caught_lbl = (v.get("caught") or {}).get(label) or {}
+                for k in ("amount", "date", "names", "clarity"):
+                    t[k] += int(bool(caught_lbl.get(k)))
         elif "model" in v:
+            if v["model"] not in MODELS or v.get("lang") not in VOICE_CONFIG:
+                continue
             t = totals.setdefault(
                 f"{v['model']} {v['lang']}",
-                {"votes": 0, "preferred": 0, "amount": 0, "date": 0, "names": 0},
+                {"votes": 0, "preferred": 0, "amount": 0, "date": 0, "names": 0, "clarity": 0},
             )
             t["votes"] += 1
-            for k in ("amount", "date", "names"):
+            for k in ("amount", "date", "names", "clarity"):
                 t[k] += int(bool(v.get(k)))
     return totals
 
@@ -520,30 +893,38 @@ def safe_cell(value) -> str:
 
 
 @app.get("/api/report.csv")
-def report(x_admin_token: str | None = Header(None)):
-    if not ADMIN_TOKEN or not secrets.compare_digest(x_admin_token or "", ADMIN_TOKEN):
-        raise HTTPException(403, "Admin token required.")
+def report(
+    x_admin_token: str | None = Header(None),
+    authorization: str | None = Header(None),
+):
+    _require_admin(x_admin_token, authorization)
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(
-        ["model", "voice", "language", "label", "preferred", "caught_amount",
-         "caught_date", "caught_names", *RATING_KEYS, "issue", "comment"]
+        ["evaluation_id", "model", "voice", "language", "label", "preferred",
+         "caught_amount", "caught_date", "caught_names", "caught_clarity",
+         *RATING_KEYS, "issue", "comment"]
     )
-    lines = LOG.read_text(encoding="utf-8").splitlines() if LOG.exists() else []
-    for line in lines:
-        if not line.strip():
-            continue
-        v = json.loads(line)
+    for v in _all_vote_records():
         if "models" not in v:
-            continue  # shortcut: legacy single-model rows lack ratings, skipped from CSV
+            continue
         for label, model in v["models"].items():
+            if model not in MODELS or v.get("lang") not in VOICE_CONFIG:
+                continue
             caught = v.get("caught", {}).get(label, {})
             rating = (v.get("ratings") or {}).get(label) or {}
             preferred = "same" if v.get("winner") == "same" else v.get("winner") == label
+            voice_name = (
+                (v.get("voices") or {}).get(label)
+                or resolve_speaker(v["lang"], model)
+                or "model_default"
+            )
             w.writerow(
-                [safe_cell(model), safe_cell(v.get("voice") or VOICES.get(v["lang"])),
+                [safe_cell(v.get("evaluation_id", "")),
+                 safe_cell(model), safe_cell(voice_name),
                  safe_cell(v["lang"]), label, preferred,
-                 caught.get("amount"), caught.get("date"), caught.get("names"),
+                 caught.get("amount"), caught.get("date"),
+                 caught.get("names"), caught.get("clarity", False),
                  *(rating.get(k) for k in RATING_KEYS), safe_cell(rating.get("issue")),
                  safe_cell(v.get("comment"))]
             )

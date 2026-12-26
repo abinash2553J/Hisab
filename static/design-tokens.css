@@ -24,17 +24,23 @@
   --color-clay: #6b443d;
   --color-espresso: #39221e;
 
-  /* Haldi / Turmeric Warning Ramp */
+  /* Haldi / Turmeric Ramp — strictly for Additional Charges (Yellow) */
   --color-gold: #af751b;
   --color-ochre: #bc924c;
   --color-gold-tint: #f8efd9;
   --color-gold-deep: #5e4406;
 
-  /* Neem / Sage Positive & Verified Ramp */
+  /* Amber / Saffron Extraction Uncertainty Ramp — distinct from Additional Charges */
+  --color-warn: #b8560a;
+  --color-warn-tint: #fff1e3;
+  --color-warn-deep: #6b2d00;
+
+  /* Neem / Sage Positive & Reconciliation Match Ramp (Green) */
   --color-forest: #224228;
   --color-olive: #5c6f5d;
   --color-sage-tint: #e8efe4;
 
+  /* Sindoor / Crimson Discrepancy Ramp (Red) */
   --color-error: #b82c19;
   --color-error-tint: #fbeae7;
 

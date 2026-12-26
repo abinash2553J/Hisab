@@ -1,6 +1,8 @@
 import re
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
+
+from services.bill_calculator import classify_charge, to_decimal, verify_bill
 
 
 def days_left(due: str | None, today: date) -> int | None:
@@ -15,31 +17,10 @@ def days_left(due: str | None, today: date) -> int | None:
     return None
 
 
-def to_decimal(value) -> Decimal | None:
-    if value is None or isinstance(value, bool) or value == "":
-        return None
-    try:
-        dec = Decimal(str(value).strip())
-    except InvalidOperation:
-        return None
-    return dec if dec.is_finite() else None
-
-
-def check_total(charges: list | None, total) -> dict:
-    total_dec = to_decimal(total)
-    if not charges or total_dec is None:
-        return {"status": "unknown", "difference": None}
-    running = Decimal("0")
-    for item in charges:
-        if not isinstance(item, dict):
-            return {"status": "unknown", "difference": None}
-        amt = to_decimal(item.get("amount"))
-        if amt is None:
-            return {"status": "unknown", "difference": None}
-        running += amt
-    diff = running - total_dec
-    status = "match" if abs(diff) <= Decimal("1") else "mismatch"
-    return {"status": status, "difference": diff}
+def check_total(charges: list | dict | None, total=None) -> dict:
+    res = verify_bill(charges, total)
+    diff = to_decimal(res["difference"]) if res["difference"] is not None else None
+    return {"status": res["status"], "difference": diff}
 
 
 def _change(previous, current) -> dict:

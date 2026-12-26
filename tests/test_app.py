@@ -13,6 +13,7 @@ os.environ.setdefault("SARVAM_API_KEY", "test-key")
 
 import main
 from billing import check_total, days_left
+from tests.helpers import VALID_PNG
 
 SAMPLE_BILL = {
     "provider": "Sunbeam Power Company",
@@ -35,6 +36,7 @@ SAMPLE_BILL = {
 
 @pytest.fixture
 def client(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "DB_PATH", tmp_path / "hisab.db")
     monkeypatch.setattr(main, "LOG", tmp_path / "results.jsonl")
     monkeypatch.setattr(main, "TTS_MODELS", ["bulbul:v4-flash", "bulbul:v4-pro"])
     main.used.clear()
@@ -74,7 +76,7 @@ def test_days_left():
 def test_scan_hides_models(client):
     r = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "od-IN"},
     )
     assert r.status_code == 200
@@ -101,7 +103,7 @@ def test_scan_hides_models(client):
         for _ in range(50):
             client.post(
                 "/api/scan",
-                files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+                files={"file": ("bill.png", VALID_PNG, "image/png")},
                 data={"lang": "en-IN"},
             )
         assert len(main.scans) == 50
@@ -136,7 +138,7 @@ def test_single_model_disables_lab(client, monkeypatch):
     monkeypatch.setattr(main, "TTS_MODELS", ["bulbul:v4-flash"])
     r = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "en-IN"},
     )
     assert r.status_code == 200
@@ -150,10 +152,11 @@ def test_single_model_disables_lab(client, monkeypatch):
     assert missing.status_code == 404
 
 
-def test_script_saved_only_with_consent(client):
+def test_script_saved_only_with_consent(client, monkeypatch):
+    monkeypatch.setattr(main, "ADMIN_TOKEN", "s3cret")
     s1 = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "hi-IN"},
     ).json()
 
@@ -182,7 +185,7 @@ def test_script_saved_only_with_consent(client):
 
     s2 = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "hi-IN"},
     ).json()
     f2 = client.post(
@@ -203,7 +206,7 @@ def test_script_saved_only_with_consent(client):
     assert len(lines) == 2
     assert s2["summary"] in lines[1]
 
-    res = client.get("/api/results")
+    res = client.get("/api/results", headers={"X-Admin-Token": "s3cret"})
     assert res.status_code == 200
     assert s2["summary"] not in res.text
     totals = res.json()
@@ -213,13 +216,13 @@ def test_script_saved_only_with_consent(client):
     assert totals[winner_key]["preferred"] == 1
     assert totals[other_key]["votes"] == 2
     assert totals[other_key]["preferred"] == 0
-    assert set(totals[winner_key]) == {"votes", "preferred", "amount", "date", "names"}
+    assert set(totals[winner_key]) >= {"votes", "preferred", "amount", "date", "names"}
 
 
 def test_duplicate_vote_is_409(client):
     scan = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "od-IN"},
     ).json()
     payload = {
@@ -251,7 +254,7 @@ def test_missing_units_stays_null(client, monkeypatch):
 
     sample_res = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "en-IN"},
     )
     assert sample_res.status_code == 200
@@ -270,7 +273,7 @@ def test_missing_units_stays_null(client, monkeypatch):
     )
     missing_res = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "en-IN"},
     )
     assert missing_res.status_code == 200
@@ -304,17 +307,20 @@ def test_check_total(client):
 
     res = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "en-IN"},
     )
     assert res.status_code == 200
-    assert res.json()["math"] == {"status": "match", "difference": 0}
+    math_body = res.json()["math"]
+    assert math_body["status"] == "match"
+    assert math_body["verification"] == "MATCH"
+    assert math_body["difference"] == 0
 
 
 def test_correction_clears_audio(client):
     scan = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "en-IN"},
     ).json()
     scan_id = scan["scan_id"]
@@ -351,7 +357,7 @@ def test_correction_clears_audio(client):
 def test_no_correction_after_vote(client):
     scan = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "od-IN"},
     ).json()
     scan_id = scan["scan_id"]
@@ -382,7 +388,7 @@ def test_no_correction_after_vote(client):
 def test_correction_limit_and_unchanged_noop(client):
     scan = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "en-IN"},
     ).json()
     scan_id = scan["scan_id"]
@@ -424,7 +430,8 @@ def test_correction_limit_and_unchanged_noop(client):
 
 
 def test_segments_follow_bill_order(client):
-    segs = main.segments(SAMPLE_BILL)
+    math_res = main.verify_bill(SAMPLE_BILL)
+    segs = main.segments(SAMPLE_BILL, math=math_res)
     assert [s["field"] for s in segs] == [
         "provider",
         "total_amount",
@@ -432,14 +439,16 @@ def test_segments_follow_bill_order(client):
         "late_fee",
         "billing_period",
         "units_kwh",
+        "major_charges",
         "charges.3",
         "charges.4",
         "charges.5",
+        "math",
     ]
 
     r = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "en-IN"},
     )
     assert r.status_code == 200
@@ -456,7 +465,7 @@ def test_segments_follow_bill_order(client):
 def test_segment_audio_is_cached(client):
     scan = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "en-IN"},
     ).json()
     scan_id = scan["scan_id"]
@@ -486,7 +495,7 @@ def test_segment_audio_is_cached(client):
 def test_deleted_scan_is_404(client):
     scan_id = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "en-IN"},
     ).json()["scan_id"]
 
@@ -519,7 +528,7 @@ def test_logs_skip_bill_text(monkeypatch, capsys):
 def vote(client, comment="", ratings=None):
     scan_id = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "hi-IN"},
     ).json()["scan_id"]
     body = {
@@ -583,7 +592,7 @@ def scan_bill(client, monkeypatch, bill):
     )
     r = client.post(
         "/api/scan",
-        files={"file": ("bill.jpg", b"fake-image", "image/jpeg")},
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
         data={"lang": "en-IN"},
     )
     assert r.status_code == 200

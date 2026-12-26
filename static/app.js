@@ -143,6 +143,10 @@ function getFieldTarget(field) {
   if (field === "late_fee") return $("stub-late-block");
   if (field === "billing_period") return stubMeta.period.wrap;
   if (field === "units_kwh") return stubMeta.units.wrap;
+  if (field === "math") return $("math-card");
+  if (field === "major_charges" || field === "credits" || field === "previous_balance") {
+    return $("charges-list");
+  }
   if (field.startsWith("charges.")) {
     const idx = Number(field.split(".")[1]);
     return $("charges-list")?.children?.[idx] || null;
@@ -368,12 +372,15 @@ const stubMeta = (() => {
     return { wrap, val, badge };
   }
 
+  const billNo = makeBlock("stub-bill-no", "Bill no.");
+  const billDate = makeBlock("stub-bill-date", "Issue date");
   const period = makeBlock("stub-period", "Billing period");
   const units = makeBlock("stub-units", "Units");
+  const readings = makeBlock("stub-readings", "Meter readings");
   const lateBadge = makeBadge("stub-late-badge");
   $("stub-late-block")?.append(lateBadge);
   const bottom = $("stub-late-block")?.parentElement;
-  if (bottom) bottom.append(period.wrap, units.wrap);
+  if (bottom) bottom.append(billNo.wrap, billDate.wrap, period.wrap, units.wrap, readings.wrap);
 
   function makeEditor(field, inputType, placeholder) {
     const row = document.createElement("div");
@@ -431,7 +438,14 @@ const stubMeta = (() => {
   $("stub-amount")?.parentElement?.append(amountEdit.row, amountEdit.form, editStatus);
   $("stub-due")?.parentElement?.append(dueEdit.row, dueEdit.form);
 
-  const mathNotice = document.createElement("p");
+  const attentionNotice = document.createElement("p");
+  attentionNotice.id = "confidence-attention";
+  attentionNotice.className = "confidence-attention";
+  attentionNotice.setAttribute("role", "status");
+  attentionNotice.hidden = true;
+  $("stub-top")?.append(attentionNotice) || $("bill-stub")?.querySelector(".stub-top")?.append(attentionNotice);
+
+  const mathNotice = document.createElement("div");
   mathNotice.id = "math-warning";
   mathNotice.className = "math-warning";
   mathNotice.setAttribute("role", "alert");
@@ -491,12 +505,16 @@ const stubMeta = (() => {
   }
 
   return {
+    billNo,
+    billDate,
     period,
     units,
+    readings,
     lateBadge,
     amountEdit,
     dueEdit,
     editStatus,
+    attentionNotice,
     mathNotice,
     mainLens,
     dialogLens,
@@ -530,15 +548,32 @@ if (urlLang && GLOSSARY[urlLang] && $("lang")) {
 renderGlossary($("lang")?.value || "od-IN");
 $("lang")?.addEventListener("change", () => renderGlossary($("lang").value));
 
+function getConfidenceTier(value, note) {
+  if (value == null || value === "") return "unknown";
+  const c = note?.confidence;
+  if (c == null || Number.isNaN(Number(c))) return "unknown";
+  const num = Number(c);
+  if (num >= 0.85) return "high";
+  if (num >= 0.6) return "review";
+  return "low";
+}
+
 function setFieldBadge(badgeEl, { edited = false, value = null, note = null }) {
   if (!badgeEl) return;
   if (edited) {
     badgeEl.className = "badge-edited";
     badgeEl.textContent = "Edited by you";
     badgeEl.hidden = false;
-  } else if (value != null && value !== "" && note?.confidence != null && note.confidence < 0.7) {
+    return;
+  }
+  const tier = getConfidenceTier(value, note);
+  if (tier === "low") {
+    badgeEl.className = "badge-low-conf";
+    badgeEl.textContent = "⚠ Low confidence";
+    badgeEl.hidden = false;
+  } else if (tier === "review") {
     badgeEl.className = "badge-unsure";
-    badgeEl.textContent = "Check on bill";
+    badgeEl.textContent = "⚠ Review recommended";
     badgeEl.hidden = false;
   } else {
     badgeEl.textContent = "";
@@ -708,22 +743,26 @@ async function loadVoiceLabClips() {
   statusEl.textContent = "Making comparison audio…";
   statusEl.hidden = false;
 
-  try {
-    const [urlA, urlB] = await Promise.all([loadClip("A"), loadClip("B")]);
-    if (reqNo !== current.requestNo || scanId !== current.scanId) return;
-    $("lab-audio-a").src = urlA;
-    $("lab-audio-b").src = urlB;
+  const [resA, resB] = await Promise.allSettled([loadClip("A"), loadClip("B")]);
+  if (reqNo !== current.requestNo || scanId !== current.scanId) return;
+  statusEl.hidden = true;
+  statusEl.textContent = "";
+
+  const errors = [];
+  if (resA.status === "fulfilled") {
+    $("lab-audio-a").src = resA.value;
+  } else {
+    errors.push("Voice A is temporarily unavailable.");
+  }
+  if (resB.status === "fulfilled") {
+    $("lab-audio-b").src = resB.value;
+  } else {
+    errors.push("Voice B is temporarily unavailable.");
+  }
+  if (resA.status === "fulfilled" && resB.status === "fulfilled") {
     current.labLoadedScanId = scanId;
-    statusEl.hidden = true;
-    statusEl.textContent = "";
-  } catch (err) {
-    if (reqNo !== current.requestNo || scanId !== current.scanId) return;
-    statusEl.hidden = true;
-    statusEl.textContent = "";
-    $("lab-audio-error-msg").textContent =
-      err instanceof TypeError
-        ? "Could not reach the server for Voice B."
-        : err.message || "Could not load both voices.";
+  } else {
+    $("lab-audio-error-msg").textContent = errors.join(" ");
     errRow.hidden = false;
   }
 }
@@ -821,11 +860,13 @@ $("lab-form").addEventListener("submit", async (e) => {
         amount: $("caught-a-amount").checked,
         date: $("caught-a-date").checked,
         names: $("caught-a-names").checked,
+        clarity: Boolean($("caught-a-clarity")?.checked),
       },
       B: {
         amount: $("caught-b-amount").checked,
         date: $("caught-b-date").checked,
         names: $("caught-b-names").checked,
+        clarity: Boolean($("caught-b-clarity")?.checked),
       },
     },
     comment: $("lab-comment").value.trim().slice(0, 300),
@@ -869,7 +910,8 @@ $("lab-form").addEventListener("submit", async (e) => {
       $("model-reveal-b").textContent = models.B;
       $("model-reveal-b").hidden = false;
     }
-    $("lab-status").textContent = `Saved — Voice A: ${models.A || "?"}, Voice B: ${models.B || "?"}.`;
+    const sessionTag = `${(data.evaluation_id || scanId).slice(0, 8)} · ${current.outputLang || $("lang").value}`;
+    $("lab-status").textContent = `Saved (${sessionTag}) — Voice A: ${models.A || "?"}, Voice B: ${models.B || "?"}.`;
     $("lab-results-wrap").hidden = false;
   } catch (err) {
     if (reqNo !== current.requestNo || scanId !== current.scanId) return;
@@ -907,13 +949,12 @@ function pickChargeNote(itemNote) {
   if (!itemNote) return null;
   const a = itemNote.amount;
   const d = itemNote.description;
-  const lowConf =
-    [a?.confidence, d?.confidence, itemNote.confidence].find((c) => c != null && c < 0.7) ??
-    a?.confidence ??
-    d?.confidence ??
-    itemNote.confidence;
+  const scores = [a?.confidence, d?.confidence, itemNote.confidence].filter(
+    (c) => c != null && !Number.isNaN(Number(c))
+  );
+  const minConf = scores.length ? Math.min(...scores.map(Number)) : null;
   const base = a?.sources?.length ? a : d?.sources?.length ? d : a || d || itemNote;
-  return lowConf != null ? { ...base, confidence: lowConf } : base;
+  return minConf != null ? { ...base, confidence: minConf } : base;
 }
 
 function placeBox(boxEl, note) {
@@ -967,6 +1008,71 @@ function showSource(note, rowElement) {
     }
   }
 }
+
+function wireSourceTap(el, getNoteAndLabel) {
+  if (!el) return;
+  el.classList.add("is-locatable");
+  el.tabIndex = 0;
+  el.setAttribute("role", "button");
+  const trigger = () => {
+    const info = getNoteAndLabel();
+    if (!info) return;
+    showSource(info.note, { dataset: { label: info.label, amount: info.value }, classList: { add() {} } });
+  };
+  el.addEventListener("click", trigger);
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      trigger();
+    }
+  });
+}
+
+wireSourceTap($("stub-provider"), () => ({
+  note: current.notes?.provider,
+  label: "Provider",
+  value: $("stub-provider")?.textContent || "Not found",
+}));
+wireSourceTap($("stub-amount"), () => ({
+  note: current.notes?.total_amount,
+  label: "Amount due",
+  value: $("stub-amount")?.textContent || "Not found",
+}));
+wireSourceTap($("stub-due"), () => ({
+  note: current.notes?.due_date,
+  label: "Due date",
+  value: $("stub-due")?.textContent || "Not found",
+}));
+wireSourceTap($("stub-late"), () => ({
+  note: current.notes?.late_fee,
+  label: "Late fee",
+  value: $("stub-late")?.textContent || "Not found",
+}));
+wireSourceTap(stubMeta.billNo.val, () => ({
+  note: current.notes?.bill_number,
+  label: "Bill number",
+  value: stubMeta.billNo.val?.textContent || "Not found",
+}));
+wireSourceTap(stubMeta.billDate.val, () => ({
+  note: current.notes?.bill_date,
+  label: "Issue date",
+  value: stubMeta.billDate.val?.textContent || "Not found",
+}));
+wireSourceTap(stubMeta.period.val, () => ({
+  note: current.notes?.billing_period || current.notes?.billing_period_start,
+  label: "Billing period",
+  value: stubMeta.period.val?.textContent || "Not found",
+}));
+wireSourceTap(stubMeta.units.val, () => ({
+  note: current.notes?.units_kwh,
+  label: "Units consumed",
+  value: stubMeta.units.val?.textContent || "Not found",
+}));
+wireSourceTap(stubMeta.readings.val, () => ({
+  note: current.notes?.current_reading || current.notes?.previous_reading,
+  label: "Meter readings",
+  value: stubMeta.readings.val?.textContent || "Not found",
+}));
 
 function renderTranscript(summary, segs) {
   audioUi.summary.textContent = "";
@@ -1031,21 +1137,108 @@ function updateStubAndMath(bill, daysLeft, math, summary, segs) {
     lateBlock.hidden = true;
   }
 
-  const hasPeriod = bill.billing_period != null && String(bill.billing_period).trim() !== "";
-  stubMeta.period.val.textContent = hasPeriod ? String(bill.billing_period).trim() : "";
-  setFieldBadge(stubMeta.period.badge, { value: bill.billing_period, note: notes.billing_period });
-  stubMeta.period.wrap.hidden = !hasPeriod;
+  const hasBillNo = bill.bill_number != null && String(bill.bill_number).trim() !== "";
+  stubMeta.billNo.val.textContent = hasBillNo ? String(bill.bill_number).trim() : "";
+  setFieldBadge(stubMeta.billNo.badge, { value: bill.bill_number, note: notes.bill_number });
+  stubMeta.billNo.wrap.hidden = !hasBillNo;
+
+  const hasBillDate = bill.bill_date != null && String(bill.bill_date).trim() !== "";
+  stubMeta.billDate.val.textContent = hasBillDate ? String(bill.bill_date).trim() : "";
+  setFieldBadge(stubMeta.billDate.badge, { value: bill.bill_date, note: notes.bill_date });
+  stubMeta.billDate.wrap.hidden = !hasBillDate;
+
+  const periodStr =
+    (bill.billing_period != null && String(bill.billing_period).trim() !== ""
+      ? String(bill.billing_period).trim()
+      : null) ||
+    (bill.billing_period_start && bill.billing_period_end
+      ? `${bill.billing_period_start} – ${bill.billing_period_end}`
+      : null);
+  stubMeta.period.val.textContent = periodStr || "";
+  setFieldBadge(stubMeta.period.badge, {
+    value: periodStr,
+    note: notes.billing_period || notes.billing_period_start,
+  });
+  stubMeta.period.wrap.hidden = !periodStr;
 
   const hasUnits = bill.units_kwh != null && bill.units_kwh !== "";
-  stubMeta.units.val.textContent = hasUnits ? `${bill.units_kwh} kWh` : "";
+  const prevUnits = bill.previous_units_kwh;
+  stubMeta.units.val.textContent = hasUnits
+    ? prevUnits != null && prevUnits !== ""
+      ? `${bill.units_kwh} kWh (prev ${prevUnits})`
+      : `${bill.units_kwh} kWh`
+    : "";
   setFieldBadge(stubMeta.units.badge, { value: bill.units_kwh, note: notes.units_kwh });
   stubMeta.units.wrap.hidden = !hasUnits;
 
-  if (math?.status === "mismatch") {
-    const gap = math.difference != null ? Math.abs(Number(math.difference)) : 0;
+  const hasReadings = bill.previous_reading != null && bill.current_reading != null;
+  stubMeta.readings.val.textContent = hasReadings
+    ? `${bill.previous_reading} → ${bill.current_reading}`
+    : "";
+  setFieldBadge(stubMeta.readings.badge, {
+    value: hasReadings ? `${bill.previous_reading}` : null,
+    note: notes.current_reading || notes.previous_reading,
+  });
+  stubMeta.readings.wrap.hidden = !hasReadings;
+
+  // Special attention banner when total_amount, due_date, or bill_date has low/review confidence
+  const attnAlerts = [];
+  for (const [key, label] of [
+    ["total_amount", "Amount due"],
+    ["due_date", "Due date"],
+    ["bill_date", "Issue date"],
+  ]) {
+    if (current.edited[key]) continue;
+    const tier = getConfidenceTier(bill[key], notes[key]);
+    if (tier === "low") attnAlerts.push(`${label} has low confidence — tap to verify on the bill.`);
+    else if (tier === "review") attnAlerts.push(`${label}: review recommended on the original bill.`);
+  }
+  if (attnAlerts.length) {
+    stubMeta.attentionNotice.textContent = attnAlerts.join(" ");
+    stubMeta.attentionNotice.hidden = false;
+  } else {
+    stubMeta.attentionNotice.textContent = "";
+    stubMeta.attentionNotice.hidden = true;
+  }
+
+  const mathCard = $("math-card");
+  const mathBadge = $("math-badge");
+  const mathExpl = $("math-explanation");
+  const mathFigs = $("math-figures");
+  const ver = math?.verification || (math?.status === "match" ? "MATCH" : math?.status === "mismatch" ? "MISMATCH" : "INSUFFICIENT_DATA");
+
+  if (mathCard && mathBadge && mathExpl) {
+    mathCard.classList.remove("is-match", "is-mismatch", "is-unknown");
+    if (ver === "MATCH") {
+      mathCard.classList.add("is-match");
+      mathBadge.textContent = "✓ Reconciliation matched";
+      mathExpl.textContent = math?.explanation || "Itemised charges reconcile with the printed total.";
+    } else if (ver === "MISMATCH") {
+      mathCard.classList.add("is-mismatch");
+      mathBadge.textContent = "✕ Calculation discrepancy";
+      mathExpl.textContent = math?.explanation || "These lines do not add up to the printed total.";
+    } else {
+      mathCard.classList.add("is-unknown");
+      mathBadge.textContent = "Insufficient data for full reconciliation";
+      mathExpl.textContent =
+        math?.explanation || "Not enough itemised line items were printed to verify the total independently.";
+    }
+    if (mathFigs) {
+      const hasNums = math?.printed_total != null && math?.calculated_total != null;
+      mathFigs.hidden = !hasNums;
+      if (hasNums) {
+        $("math-printed").textContent = formatAmount(math.printed_total);
+        $("math-calculated").textContent = formatAmount(math.calculated_total);
+        $("math-diff").textContent = formatAmount(math.difference ?? 0);
+      }
+    }
+  }
+
+  if (ver === "MISMATCH" || math?.status === "mismatch") {
+    const gap = math?.difference != null ? Math.abs(Number(math.difference)) : 0;
     stubMeta.mathNotice.textContent = gap
-      ? `These lines don’t add up to the total (${formatAmount(gap)} difference).`
-      : "These lines don’t add up to the total.";
+      ? `Discrepancy: itemised lines differ from the printed total by ${formatAmount(gap)}.`
+      : "Discrepancy: itemised lines do not add up to the printed total.";
     stubMeta.mathNotice.hidden = false;
   } else {
     stubMeta.mathNotice.textContent = "";
@@ -1061,6 +1254,7 @@ function renderBill(data) {
   const bill = data.bill || {};
   const notes = data.notes || {};
   current.notes = notes;
+  current.outputLang = data.output_language || $("lang")?.value || "od-IN";
   current.edited = {};
   current.segments = Array.isArray(data.segments) ? data.segments : [];
   renderGlossary($("lang")?.value || "od-IN");
@@ -1099,11 +1293,12 @@ function renderBill(data) {
     const isExtra = (ch.kind || "").toLowerCase() === "extra";
     const note = pickChargeNote(notes.charges?.[i]);
     const hasValue = ch.amount != null || (ch.description != null && String(ch.description).trim() !== "");
-    const unsure = hasValue && note?.confidence != null && note.confidence < 0.7;
+    const confTier = hasValue ? getConfidenceTier(ch.amount ?? ch.description, note) : "unknown";
+    const unsure = confTier === "review" || confTier === "low";
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `charge-row${isExtra ? " is-extra" : ""}`;
+    btn.className = `charge-row${isExtra ? " is-extra" : ""}${unsure ? " has-uncertainty" : ""}`;
     const labelText = formatPrinted(ch.description);
     const amountText = formatAmount(ch.amount);
     btn.dataset.label = labelText;
@@ -1124,13 +1319,13 @@ function renderBill(data) {
       if (isExtra) {
         const b = document.createElement("span");
         b.className = "badge-extra";
-        b.textContent = "Worth checking";
+        b.textContent = "Additional charge";
         badges.append(b);
       }
       if (unsure) {
         const u = document.createElement("span");
-        u.className = "badge-unsure";
-        u.textContent = "Check on bill";
+        u.className = confTier === "low" ? "badge-low-conf" : "badge-unsure";
+        u.textContent = confTier === "low" ? "⚠ Low confidence" : "⚠ Review recommended";
         badges.append(u);
       }
       left.append(badges);
@@ -1323,15 +1518,22 @@ $("file").addEventListener("change", async () => {
   current.scanId = null;
   current.clips = {};
   stopMainAudio();
-  $("status").textContent = "Reading your bill. This can take a minute.";
+  const uploadBtn = $("upload-btn");
+  uploadBtn.disabled = true;
+  uploadBtn.textContent = "Scanning…";
+  $("status").textContent = "Preparing and reading your bill with Sarvam Document AI…";
 
   try {
     const blob = await prepareImage(file);
     if (reqNo !== current.requestNo) return;
 
+    const outLang = $("lang").value;
+    const docLang = $("doc-lang")?.value || "en-IN";
     const form = new FormData();
     form.append("file", blob, "bill.jpg");
-    form.append("lang", $("lang").value);
+    form.append("lang", outLang);
+    form.append("output_language", outLang);
+    form.append("document_language", docLang);
 
     const res = await fetch("/api/scan", { method: "POST", body: form });
     const data = await res.json().catch(() => ({}));
@@ -1354,5 +1556,10 @@ $("file").addEventListener("change", async () => {
   } catch (err) {
     if (reqNo !== current.requestNo) return;
     $("status").textContent = err.message || "Something went wrong. Try again.";
+  } finally {
+    if (reqNo === current.requestNo) {
+      uploadBtn.disabled = false;
+      uploadBtn.textContent = "Scan a bill";
+    }
   }
 });

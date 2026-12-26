@@ -1,86 +1,140 @@
-# Hisab
+# Hisab (हिसाब · ହିସାବ)
 
-Hisab reads an Indian utility or phone bill photo, shows the amount due and due date first on a tear-off stub, explains the bill aloud in **Odia (`od-IN`)**, **Hindi (`hi-IN`)**, or **English (`en-IN`)**, and optionally runs a blind voice comparison between two TTS models.
+Hisab is a multilingual bill understanding, arithmetic verification, and voice explanation system built for Indian households on Sarvam AI. Upload a utility or telecom bill photo to see what is owed, verify whether the printed numbers add up, inspect where every figure came from on the original bill, and hear the explanation aloud in **Odia (`od-IN`)**, **Hindi (`hi-IN`)**, or **English (`en-IN`)** with blind comparison across **Bulbul V4 Flash** and **Bulbul V4 Pro**.
 
-## Problem
+## 1. Problem Statement
 
-Utility and telecom bills bury the payable total, due date, late fee, and extra charges (arrears, add-ons, surcharges) inside dense English tables. People who prefer Odia or Hindi—or anyone checking a bill on a small phone screen—often have to guess what they actually owe, when it is due, and which line items deserve a second look.
+Indian electricity and utility bills pack payable totals, due dates, slab charges, electricity duties, arrears, rebates, and late-payment penalties into dense tables. Households whose first language is Odia or Hindi—or anyone checking a bill on a small mobile screen—often struggle to tell:
 
-## How it works
+1. How much to pay and by what date.
+2. Whether extra fees, previous arrears, or arithmetic discrepancies are hidden in the table.
+3. What unfamiliar English terms like *Fixed charge* or *Electricity duty* actually mean.
 
-1. **Client-side prep (`static/app.js`):** Normalizes phone camera EXIF rotation and scales large photos down to at most `2000px` before upload.
-2. **Bill reading (`POST /api/scan`):** Extracts provider, bill date, billing period, units (kWh), printed due date, total, late fee, and line-item charges (credits as negative amounts) with bounding boxes and confidence scores via Sarvam Document Intelligence. Computes an India-time (`UTC+5:30`) day countdown for unambiguous printed dates (`10 January 2027`, `20 Dec 2026`) and translates the explanation with `mayura:v1`.
-3. **Numbers before audio:** The tear-off stub (amount, due date, countdown, late fee, period, units) and charge list render immediately. Badges use words, not colour alone: `Worth checking` on extra fees, `Check on bill` below `0.7` confidence, `Not found` for missing values (never `₹0`).
-4. **Math check:** Python adds the charge lines with `Decimal` and compares them to the total (₹1 rounding allowed). A mismatch shows “These lines don’t add up to the total”; any missing amount gives `unknown` and no warning.
-5. **Evidence Lens and corrections (`POST /api/correct`):** Tapping a charge highlights it on the bill (sticky on wide screens, bottom sheet on phones) with a zoom toggle. The amount and due date can be corrected (`Edited by you`), up to 3 changes per scan; unchanged values are ignored. Corrections are refused after a vote so the voted script stays fixed.
-6. **Listen Along (`POST /api/speak`):** The explanation is split into per-field segments, each spoken and cached separately. The matching field on screen is highlighted while its clip plays. Playback stops on a new upload or correction. A fixed glossary explains fixed charge, energy charge, late fee and billing period in all three languages.
-7. **Blind Voice Lab (`POST /api/feedback`, `GET /api/results`):** With two models configured, Voice `B` is fetched only when the lab is opened. Model names reach the browser only after the vote is saved, and one vote is allowed per scan. Optional 1–5 ratings (clarity, pronunciation, naturalness, pacing) and an issue category are recorded. Spoken text is logged only with explicit consent and is never returned by `/api/results`.
-8. **Voice report (`GET /api/report.csv`):** Admin-only CSV (requires the `X-Admin-Token` header matching `ADMIN_TOKEN`) with model, voice, language and ratings. Comment cells starting with `=`, `+`, `-` or `@` are prefixed with an apostrophe.
-9. **Share card and reminder:** A canvas card with only the amount, due date and units (no provider, name or bill photo), previewed before download, plus an `.ics` calendar file when the due date parses.
-10. **Bill comparison (`POST /api/compare`):** Compares the current scan with your previous one: changes in total, units and each charge (matched by trimmed, lower-cased name; unmatched lines shown as new or gone). No percentage is shown when the earlier value is zero or missing, and a warning appears when providers differ.
-11. **Privacy:** The page says the photo is sent to Sarvam before upload. **Delete this scan** (`DELETE /api/scan/{scan_id}`) removes the app’s copy and its audio, not Sarvam’s. Server logs keep only status codes and request IDs, never bill text or error bodies.
+Hisab does not merely read a bill aloud: it extracts structured fields with bounding-box provenance, reconciles the arithmetic deterministically in Python `Decimal`, and speaks an honest, evidence-backed summary.
 
-## Screenshots
+## 2. Architecture
 
-> Add phone and tilted-bill captures here after running the live device checks (keep real personal bills out of the repo; use the fictional sample bill only):
->
-> - `docs/bill-stub.png` — Tear-off stub (`Amount due`, `Due date`, countdown pill) and `Worth checking` row highlight at mobile width.
-> - `docs/voice-lab.png` — Blind `Voice A` / `Voice B` comparison and post-vote model reveal.
+| Layer | Module / Technology | Responsibility |
+|---|---|---|
+| API & Orchestration | `main.py` (FastAPI) | HTTP routes, language routing, independent TTS orchestration, secret-safe error handling |
+| Document Extraction | `services/bill_extractor.py` + Sarvam Document AI | 21-field schema normalization, 4-tier confidence scoring, usage & meter-reading interpretation, 9-part summary segments |
+| Arithmetic Verification | `services/bill_calculator.py` + `billing.py` | Deterministic `Decimal` bill calculator (`MATCH`, `MISMATCH`, `INSUFFICIENT_DATA`) with subtotal deduplication |
+| Upload Security | `services/upload_validator.py` | 5 MB cap, magic-byte sniffing (JPEG/PNG/WebP), chunk/marker/pixel-stream decode checks, 25 MP & 8192px limits |
+| Audio Validation | `services/audio_utils.py` | Base64 + PCM WAV header/frame validation and sample-rate / channel / width normalization across chunks |
+| Persistence & Rate Limits | `services/storage.py` (SQLite WAL) | Atomic `BEGIN IMMEDIATE` per-IP & global daily budgets, server-side evaluation IDs, duplicate-vote prevention |
+| Frontend | `static/index.html`, `static/app.js`, `static/styles.css`, `static/landing.html`, `static/share.js` | Oura × Indian Bahi-Khata UI, Evidence Lens (220% zoom), Listen Along, blind Voice Lab, share slip & `.ics` reminder |
 
-## Run locally
+## 3. Features
 
-Requires Python 3.11+.
+- **Decoupled Document & Output Languages:** Extract bills printed in English (`en-IN`), Odia (`od-IN`), Hindi (`hi-IN`), or mixed Indic (`auto` → `indic`) and generate explanations independently in `od-IN`, `hi-IN`, or `en-IN`.
+- **Deterministic Bill Calculator:** Categorizes additive charges, taxes, previous balances, payments, discounts/rebates, adjustments, subtotals, and grand-total rows in Python `Decimal`, preventing subtotal double-counting and returning `MATCH`, `MISMATCH`, or `INSUFFICIENT_DATA`.
+- **Four-Tier Confidence & Click-to-Locate Evidence Lens:** Flags `High confidence` (`0.85–1.00`), `Review recommended` (`0.60–0.84`), `Low confidence` (`< 0.60`), and `Unknown` (missing, shown as `Not found`, never `₹0`). Tapping any charge or overview value frames its bounding box on the original bill image.
+- **Distinct Visual Indicators:** Separates **Yellow** (additional charges), **Amber dashed warning** (low/review extraction confidence), **Green** (reconciliation matched), and **Red** (calculation discrepancy), paired with plain-language labels and an on-screen legend.
+- **Independent Dual-Model Speech & Blind Voice Lab:** Preserves both `bulbul:v4-flash` and `bulbul:v4-pro` with isolated error handling so one model failing never blocks the other or the text summary. Model names remain hidden on the server until a listener submits their vote.
+- **Inline Corrections, Two-Bill Comparison & Privacy-Safe Sharing:** Edit `total_amount` or `due_date` (up to 3 edits before voting), compare consecutive scans, export a PII-free canvas card or `.ics` due-date reminder, or delete the scan immediately.
+
+## 4. Sarvam Integrations
+
+1. **Sarvam Document Intelligence (`client.doc_ai.extract`):** Structured JSON schema extraction with per-field confidence scores and normalized bounding boxes, parameterized by `document_language` (`en-IN`, `od-IN`, `hi-IN`, or `indic`).
+2. **Sarvam Mayura (`mayura:v1`, `POST /translate`):** Formal segment translation between `document_language` and `output_language` (skipped when an English bill is requested in English; invoked in reverse when an Odia/Hindi bill is requested in English).
+3. **Sarvam Bulbul V4 TTS (`POST /text-to-speech`):**
+   - Retains both `bulbul:v4-flash` and `bulbul:v4-pro`.
+   - Model-aware `VOICE_CONFIG`:
+     - `en-IN`: `simran_en_customer` (Flash & Pro)
+     - `hi-IN`: `aparna_hi_customer` (Flash & Pro)
+     - `od-IN`: `ipsita_or_customer` on `bulbul:v4-flash`; omitted `speaker` (`None`, using Sarvam's cross-lingual `od-IN` model default) on `bulbul:v4-pro` because `bulbul:v4-pro` currently exposes no `_or_` speaker IDs. Validated at startup so a Hindi (`_hi_`) persona can never be assigned to Odia.
+
+## 5. Installation
+
+Requires **Python 3.11+**.
 
 ```powershell
 python -m venv .venv
+.\.venv\Scripts\python -m pip install --upgrade pip
 .\.venv\Scripts\pip install -r requirements.txt
 .\.venv\Scripts\pip install -r requirements-dev.txt
 ```
 
-Create `.env` in the project root:
-
-```ini
-SARVAM_API_KEY=your_key_here
-# Public deployment: keep Flash-only until Sarvam approves sharing Pro audio
-TTS_MODELS=bulbul:v4-flash
-# Local blind A/B testing:
-# TTS_MODELS=bulbul:v4-flash,bulbul:v4-pro
-# Enables GET /api/report.csv (leave unset to disable it)
-ADMIN_TOKEN=choose_a_long_random_string
-```
-
-Start the server with a **single worker** (`/` serves the landing page; `/app` opens the bill scanner):
+Copy `.env.example` to `.env` and fill in your credentials:
 
 ```powershell
-.\.venv\Scripts\uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1
+Copy-Item .env.example .env
 ```
 
-Run the zero-credit test suite (stubs all Sarvam calls):
+## 6. Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `SARVAM_API_KEY` | *(required)* | Sarvam AI API subscription key (kept strictly on backend) |
+| `TTS_MODELS` | `bulbul:v4-flash,bulbul:v4-pro` | Comma-separated Bulbul models for Listen Along & Voice Lab |
+| `ADMIN_TOKEN` | *(empty — disables admin routes)* | Secret token required via `X-Admin-Token` or `Authorization: Bearer` for `/api/results` and `/api/report.csv` |
+| `HISAB_DB_PATH` | `hisab.db` | SQLite database path for rate limits, evaluation sessions, and votes |
+| `DAILY_LIMIT` | `15` | Default daily scan cap |
+| `PER_IP_DAILY_LIMIT` | `15` | Per-IP daily scan limit |
+| `GLOBAL_DAILY_LIMIT` | `50` | Global daily scan API budget across all users |
+| `FEEDBACK_HOURLY_LIMIT` | `20` | Per-IP hourly feedback submission limit |
+| `TRUST_PROXY_HEADERS` | `0` | Set to `1` only behind a trusted reverse proxy setting `X-Forwarded-For` |
+
+## 7. API Endpoints
+
+| Method & Path | Auth | Purpose |
+|---|---|---|
+| `GET /` | Public | Hisab product landing page & interactive trilingual preview |
+| `GET /app` | Public | Main Hisab bill scanner application |
+| `POST /api/scan` | Public (rate-limited) | Multipart upload (`file`, `output_language` / `lang`, `document_language`). Returns `scan_id`, `bill`, `confidence`, `usage`, `math`, `segments`, `summary`, `days_left`, `voice_lab`. |
+| `POST /api/speak` | Public | Synthesizes cached full or per-segment audio for blinded label `A` or `B`. |
+| `POST /api/voices` | Public | Independently synthesizes blinded `A` and `B` clips (`status: "success" \| "failed"`) so one model failing never blocks the other. |
+| `POST /api/correct` | Public | Updates `total_amount` or `due_date` (max 3 edits, locked after voting), recalculates `math`, and invalidates stale audio. |
+| `POST /api/compare` | Public | Compares two active `scan_id`s across total, units, and line items. |
+| `DELETE /api/scan/{scan_id}` | Public | Purges in-memory bill/audio and removes unvoted evaluation data (or scrubs stored summary). |
+| `POST /api/feedback` | Public (rate-limited) | Records one vote per server-issued `scan_id` (comprehension of amount, due date, charge names, clarity + optional 1–5 ratings) and reveals `models`. |
+| `GET /api/results` | Admin (`X-Admin-Token`) | Aggregated per-model, per-language comprehension and preference counts (never includes bill scripts). |
+| `GET /api/report.csv` | Admin (`X-Admin-Token`) | Formula-escaped CSV export of voice evaluations. |
+
+## 8. Local Development & Testing
+
+Start the local FastAPI server:
+
+```powershell
+.\.venv\Scripts\uvicorn main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+Open `http://127.0.0.1:8000` (landing page) or `http://127.0.0.1:8000/app` (scanner).
+
+Run the zero-credit automated test suite (all Sarvam API calls mocked):
 
 ```powershell
 .\.venv\Scripts\python -m pytest -q
 ```
 
-## What the voice test showed
+Test modules:
+- `tests/test_scan.py` — Multilingual (`en-IN`, `hi-IN`, `od-IN`) scan flows and cross-language `document_language` ↔ `output_language` matrix
+- `tests/test_calculator.py` — Deterministic `Decimal` reconciliation (`MATCH`, `MISMATCH`, `INSUFFICIENT_DATA`, subtotals, discounts, payments, negative adjustments)
+- `tests/test_extractor.py` — 21-field schema normalization, 4-tier confidence scoring, usage/meter interpretation, and 9-part summary engine
+- `tests/test_speech.py` — Independent `bulbul:v4-flash` and `bulbul:v4-pro` execution, partial/total failure isolation, and Odia speaker validation
+- `tests/test_validation.py` — Empty/oversized/malformed upload rejection, magic-byte sanitization, WAV validation/normalization, and secret-safe error handling
+- `tests/test_feedback.py` — SQLite rate-limit persistence across restarts, duplicate-vote prevention, forged-ID rejection, and admin endpoint protection
 
-Treat `/api/results` as **informal feedback**, not a controlled benchmark. Each row in `/api/results` aggregates per `<model> <lang>`:
+## 9. Deployment
 
-- `votes` — total blind comparisons including that model
-- `preferred` — times listeners picked that voice as clearer (`winner` of `A` vs `B`; `"same"` increments neither)
-- `amount`, `date`, `names` — how often listeners clearly caught the payable total, due date, and charge names
+1. Provision a Python 3.11+ host with persistent disk mounted for `HISAB_DB_PATH` (or point `HISAB_DB_PATH` to a mounted volume).
+2. Set `SARVAM_API_KEY`, a strong random `ADMIN_TOKEN`, `GLOBAL_DAILY_LIMIT`, and `PER_IP_DAILY_LIMIT` in environment variables.
+3. Run behind HTTPS (e.g., Caddy/Nginx); set `TRUST_PROXY_HEADERS=1` only if the proxy strips client-spoofed `X-Forwarded-For` headers.
+4. Note: Active scan images/annotations/audio clips live in bounded process memory (`MAX_SCANS = 50`), while rate limits, evaluation sessions, and votes persist in SQLite. Run `--workers 1` unless scan blobs are moved to shared external cache.
 
-> **Field notes placeholder (fill in after the ≥3-person phone test & tilted-bill check):**
-> - **Phone scan observations (≥3 testers):** _[Note where people hesitated on upload, play button, charge tap, or Voice Lab.]_
-> - **Tilted printed sample bill:** _[Note extraction accuracy and bounding-box alignment on an angled camera shot.]_
-> - **Blind listening takeaway (`od-IN` / `hi-IN` / `en-IN`):** _[Summarize clarity differences on rupee figures, dates, and provider/charge names from `/api/results`.]_
+## 10. Limitations
 
-## Limits
+- **Active audio/annotation cache is per-process:** While rate limits and voice votes survive restarts in SQLite, active `scan_id` audio/bbox state clears on process restart (`404 Scan the bill again.`).
+- **`bulbul:v4-pro` Odia persona availability:** Sarvam currently exposes dedicated `_or_` personas (`ipsita_or_customer`, etc.) on `bulbul:v4-flash`, while `bulbul:v4-pro` uses its cross-lingual `od-IN` model default until `_or_` personas roll out on Pro.
+- **Ambiguous numeric dates:** Slash dates like `03/04/2027` are displayed verbatim without guessing `DD/MM` vs `MM/DD` for the day countdown.
+- **Listener feedback is observational:** Small vote totals reflect informal comprehension checks on individual bills and must not be treated as a statistically powered benchmark.
 
-- **Informal feedback, not sybil-proof:** Repeat votes are blocked per `scan_id` (`409`), but uploading the same bill photo again creates a new scan and allows another vote.
-- **Single-worker, in-memory state:** Active scans (last 50) and the daily 15-scan counter live in process memory. Run with `--workers 1`; restarting the server clears active `scan_id`s (prompting `"Scan the bill again."`) and resets the daily counter, so `DAILY_LIMIT` is a soft demo guard rather than a hard credit cap.
-- **Ambiguous dates omit countdowns:** Numeric dates like `03/04/2027` (`DD/MM` vs `MM/DD`) show the printed string as-is without guessing a day countdown.
-- **Photo quality & missing fields:** Heavily blurred, angled, or cropped photos may miss fields; missing totals or dates display `Not found` (never `₹0`), and low-confidence amounts (`< 0.7`) are tagged `Check on bill`.
-- **Single-model public mode:** When `TTS_MODELS` lists one model (`bulbul:v4-flash`), Voice Lab is automatically hidden and `B` requests return `404`.
-- **Comparison needs both scans in memory:** It compares against your previous scan in the same browser session; after a restart or deletion you must scan the earlier bill again.
-- **Glossary not yet reviewed:** The Odia and Hindi glossary text still needs checking by a native speaker of each language.
-- **Reminder date uses the countdown:** The `.ics` date is India-time today plus the server's day count, so it is offered only when the printed due date parses.
+## 11. Demo Instructions
+
+1. Start the server and open `http://127.0.0.1:8000/app`.
+2. Choose **Bill language** (`English bill` or `Odia bill`) and **Explanation language** (`ଓଡ଼ିଆ (Odia)`, `हिन्दी (Hindi)`, or `English`).
+3. Click **Scan a bill** and upload a clear photo of an electricity or utility bill.
+4. Review the **Bahi stub** (amount due, due date countdown, billing period, units, meter readings) and the **Mathematical verification** card (`Reconciliation matched` in green or `Calculation discrepancy` in red).
+5. Tap any figure or charge row to highlight its source region in the **Evidence Lens** (use **Zoom in** for 220% inspection).
+6. Press **Play explanation** to listen sentence-by-sentence while matching fields highlight on screen.
+7. Expand **Voice Lab** to compare blinded **Voice A** and **Voice B** (`bulbul:v4-flash` vs `bulbul:v4-pro`), tick comprehension items (amount, due date, charge names, overall clarity), and save your vote to reveal which model produced each voice.

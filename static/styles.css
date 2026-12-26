@@ -590,14 +590,147 @@ select {
   color: var(--color-ash);
 }
 
+.is-locatable {
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+  text-decoration: underline dotted rgba(74, 71, 65, 0.45);
+  text-underline-offset: 3px;
+}
+
+.confidence-attention {
+  margin: 0.85rem 0 0;
+  padding: 0.65rem 0.9rem;
+  border: 1.5px dashed var(--color-warn);
+  border-radius: var(--radius-md);
+  background: var(--color-warn-tint);
+  color: var(--color-warn-deep);
+  font-size: var(--text-body-sm);
+  font-weight: 700;
+}
+
+.math-section {
+  max-width: 40rem;
+  margin-bottom: var(--spacing-xl);
+}
+
+.math-card {
+  margin-top: 0.6rem;
+  padding: 1rem 1.15rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-hairline);
+  border-left-width: 5px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.math-card.is-match {
+  border-color: rgba(34, 66, 40, 0.35);
+  border-left-color: var(--color-forest);
+  background: var(--color-sage-tint);
+  color: var(--color-forest);
+}
+
+.math-card.is-mismatch {
+  border-color: rgba(184, 44, 25, 0.38);
+  border-left-color: var(--color-error);
+  background: var(--color-error-tint);
+  color: var(--color-error);
+}
+
+.math-card.is-unknown {
+  border-color: var(--color-hairline);
+  border-left-color: var(--color-stone);
+  background: var(--color-canvas-warm);
+  color: var(--color-stone);
+}
+
+.math-status-badge {
+  display: inline-block;
+  font-size: var(--text-body);
+  font-weight: 700;
+}
+
+.math-explanation {
+  margin: 0.3rem 0 0;
+  font-size: var(--text-body-sm);
+  color: var(--color-ink);
+}
+
+.math-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.75rem;
+  margin: 0.75rem 0 0;
+  padding-top: 0.65rem;
+  border-top: 1px solid rgba(28, 27, 26, 0.12);
+}
+
+.math-figures dt {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--color-stone);
+}
+
+.math-figures dd {
+  margin: 0.1rem 0 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink);
+}
+
+.indicator-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 1.1rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-caption);
+  color: var(--color-stone);
+}
+
+.indicator-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.legend-swatch {
+  display: inline-block;
+  width: 0.8rem;
+  height: 0.8rem;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.swatch-extra {
+  background: var(--color-gold-tint);
+  border: 2px solid var(--color-gold);
+}
+
+.swatch-warn {
+  background: var(--color-warn-tint);
+  border: 1.5px dashed var(--color-warn);
+}
+
+.swatch-match {
+  background: var(--color-sage-tint);
+  border: 2px solid var(--color-forest);
+}
+
+.swatch-mismatch {
+  background: var(--color-error-tint);
+  border: 2px solid var(--color-error);
+}
+
 .math-warning {
   margin: 0 0 0.9rem;
   padding: 0.75rem 1rem;
-  border: 1px solid rgba(175, 117, 27, 0.45);
-  border-left: 4px solid var(--color-gold);
+  border: 1px solid rgba(184, 44, 25, 0.42);
+  border-left: 4px solid var(--color-error);
   border-radius: var(--radius-md);
-  background: var(--color-gold-tint);
-  color: var(--color-gold-deep);
+  background: var(--color-error-tint);
+  color: var(--color-error);
   font-size: var(--text-body-sm);
   font-weight: 700;
 }
@@ -649,6 +782,11 @@ select {
   box-shadow: inset 4px 0 0 var(--color-gold);
 }
 
+.charge-row.has-uncertainty:not(.is-extra) {
+  background: var(--color-warn-tint);
+  box-shadow: inset 4px 0 0 var(--color-warn);
+}
+
 .charge-row.is-active {
   background: var(--color-canvas-warm);
   box-shadow: inset 4px 0 0 var(--color-primary);
@@ -675,6 +813,7 @@ select {
 
 .badge-extra,
 .badge-unsure,
+.badge-low-conf,
 .badge-edited {
   display: inline-flex;
   align-items: center;
@@ -691,9 +830,15 @@ select {
 }
 
 .badge-unsure {
-  border: 1px solid var(--color-gold);
-  background: var(--color-gold-tint);
-  color: var(--color-gold-deep);
+  border: 1.5px dashed var(--color-warn);
+  background: var(--color-warn-tint);
+  color: var(--color-warn-deep);
+}
+
+.badge-low-conf {
+  border: 1.5px dashed var(--color-warn-deep);
+  background: var(--color-warn-tint);
+  color: var(--color-warn-deep);
 }
 
 .badge-edited {

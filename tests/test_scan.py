@@ -1,0 +1,178 @@
+import os
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+os.environ.setdefault("SARVAM_API_KEY", "test-key")
+import main
+from tests.helpers import VALID_PNG
+
+
+@pytest.fixture
+def scan_env(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "DB_PATH", tmp_path / "hisab.db")
+    monkeypatch.setattr(main, "LOG", tmp_path / "results.jsonl")
+    monkeypatch.setattr(main, "TTS_MODELS", ["bulbul:v4-flash", "bulbul:v4-pro"])
+    main.used.clear()
+    main.scans.clear()
+
+    state = {"extract_calls": [], "translate_calls": [], "speak_calls": []}
+
+    def fake_extract(name, data, mime, document_language="en-IN"):
+        state["extract_calls"].append((name, mime, document_language))
+        if document_language == "od-IN":
+            return SimpleNamespace(
+                result={
+                    "provider": "ଟାଟା ପାୱାର ଓଡ଼ିଶା",
+                    "total_amount": 980,
+                    "due_date": "15 January 2027",
+                    "charges": [{"description": "ସ୍ଥାୟୀ ଶୁଳ୍କ", "amount": 980, "kind": "basic"}],
+                },
+                annotations={},
+            )
+        return SimpleNamespace(
+            result={
+                "provider": "TPCODL",
+                "total_amount": 1500,
+                "due_date": "20 January 2027",
+                "charges": [
+                    {"description": "Fixed charge", "amount": 100, "kind": "basic"},
+                    {"description": "Energy charge", "amount": 1400, "kind": "usage"},
+                ],
+            },
+            annotations={},
+        )
+
+    def fake_post(path, body):
+        assert path == "translate"
+        state["translate_calls"].append(body)
+        target = body["target_language_code"]
+        lines = body["input"].splitlines()
+        return {"translated_text": "\n".join(f"[{target}] {ln}" for ln in lines)}
+
+    def fake_speak(text, lang, model):
+        state["speak_calls"].append((text, lang, model))
+        return "UklGRg=="
+
+    monkeypatch.setattr(main, "extract", fake_extract)
+    monkeypatch.setattr(main, "post", fake_post)
+    monkeypatch.setattr(main, "speak", fake_speak)
+    client = TestClient(main.app)
+    return client, state
+
+
+@pytest.mark.parametrize("out_lang", ["en-IN", "hi-IN", "od-IN"])
+def test_all_three_output_languages_succeed_and_generate_both_voices(scan_env, out_lang):
+    client, state = scan_env
+    res = client.post(
+        "/api/scan",
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
+        data={"output_language": out_lang, "document_language": "en-IN"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["output_language"] == out_lang
+    assert body["document_language"] == "en-IN"
+    assert body["math"]["verification"] == "MATCH"
+    assert body["voice_lab"] is True
+
+    if out_lang == "en-IN":
+        assert state["translate_calls"] == []
+    else:
+        assert any(c["target_language_code"] == out_lang for c in state["translate_calls"])
+
+    voices = client.post("/api/voices", json={"scan_id": body["scan_id"]})
+    assert voices.status_code == 200
+    v_body = voices.json()["voices"]
+    assert v_body["A"]["status"] == "success"
+    assert v_body["B"]["status"] == "success"
+    called_models = {m for (_, l, m) in state["speak_calls"] if l == out_lang}
+    assert called_models == {"bulbul:v4-flash", "bulbul:v4-pro"}
+
+
+def test_english_bill_to_odia_explanation_and_odia_bill_to_english_explanation(scan_env):
+    client, state = scan_env
+
+    # 1. English bill -> Odia explanation
+    r1 = client.post(
+        "/api/scan",
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
+        data={"document_language": "en-IN", "output_language": "od-IN"},
+    )
+    assert r1.status_code == 200
+    assert state["extract_calls"][-1][2] == "en-IN"
+    assert "[od-IN]" in r1.json()["summary"]
+
+    # 2. Odia bill -> English explanation
+    state["translate_calls"].clear()
+    r2 = client.post(
+        "/api/scan",
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
+        data={"document_language": "od-IN", "output_language": "en-IN"},
+    )
+    assert r2.status_code == 200
+    assert state["extract_calls"][-1][2] == "od-IN"
+    assert len(state["translate_calls"]) >= 1
+    assert state["translate_calls"][-1]["source_language_code"] == "od-IN"
+    assert state["translate_calls"][-1]["target_language_code"] == "en-IN"
+    assert "[en-IN]" in r2.json()["summary"]
+
+
+def test_end_to_end_sample_bill_fixture_and_phase4_ui_elements(scan_env, monkeypatch):
+    from pathlib import Path
+    from tests.helpers import make_wav_b64
+
+    client, _ = scan_env
+    monkeypatch.setattr(main, "ADMIN_TOKEN", "e2e-admin-secret")
+    wav_b64 = make_wav_b64()
+    monkeypatch.setattr(main, "speak", lambda text, lang, model: wav_b64)
+
+    app_html = client.get("/app").text
+    for expected_id in (
+        'id="doc-lang"',
+        'id="lang"',
+        'id="math-section"',
+        'id="math-card"',
+        'class="indicator-legend"',
+        'id="caught-a-clarity"',
+        'id="caught-b-clarity"',
+    ):
+        assert expected_id in app_html
+    assert 'href="/api/results"' not in app_html
+    assert 'href="/api/results"' not in client.get("/").text
+
+    fixture_bytes = (Path(__file__).parent / "fixtures" / "sample_bill_en.png").read_bytes()
+    scan_res = client.post(
+        "/api/scan",
+        files={"file": ("sample_bill_en.png", fixture_bytes, "image/png")},
+        data={"document_language": "en-IN", "output_language": "od-IN"},
+    )
+    assert scan_res.status_code == 200
+    scan_data = scan_res.json()
+    assert scan_data["math"]["verification"] == "MATCH"
+
+    voices_res = client.post("/api/voices", json={"scan_id": scan_data["scan_id"]})
+    assert voices_res.status_code == 200
+    assert voices_res.json()["voices"]["A"]["status"] == "success"
+    assert voices_res.json()["voices"]["B"]["status"] == "success"
+
+    fb_res = client.post(
+        "/api/feedback",
+        json={
+            "scan_id": scan_data["scan_id"],
+            "winner": "B",
+            "caught": {
+                "A": {"amount": True, "date": True, "names": False, "clarity": True},
+                "B": {"amount": True, "date": True, "names": True, "clarity": True},
+            },
+            "comment": "Clear Odia explanation",
+            "share_script": False,
+        },
+    )
+    assert fb_res.status_code == 200
+    assert set(fb_res.json()["models"].values()) == {"bulbul:v4-flash", "bulbul:v4-pro"}
+
+    admin_res = client.get("/api/results", headers={"X-Admin-Token": "e2e-admin-secret"})
+    assert admin_res.status_code == 200
+

@@ -1,6 +1,7 @@
-fastapi
-uvicorn
-python-multipart
-sarvamai
-httpx
-dotenv
+fastapi==0.168.4
+uvicorn==0.58.0
+python-multipart==0.0.37
+sarvamai==0.1.52
+httpx==0.29.0
+python-dotenv==1.2.4
+pydantic==2.14.4
