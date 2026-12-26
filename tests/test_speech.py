@@ -110,7 +110,6 @@ def test_voices_endpoint_preserves_blind_labels_on_partial_and_total_failure(mon
     from types import SimpleNamespace
 
     monkeypatch.setattr(main, "DB_PATH", tmp_path / "hisab.db")
-    main.used.clear()
     main.scans.clear()
     monkeypatch.setattr(main, "TTS_MODELS", ["bulbul:v4-flash", "bulbul:v4-pro"])
     monkeypatch.setattr(

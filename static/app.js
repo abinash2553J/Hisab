@@ -2,6 +2,8 @@ const $ = (id) => document.getElementById(id);
 
 const current = {
   scanId: null,
+  stateVersion: 0,
+  audioAvailable: true,
   requestNo: 0,
   blobUrl: null,
   clips: {},
@@ -248,6 +250,11 @@ async function requestMainAudio() {
   audioUi.section.hidden = false;
   audioUi.readyRow.hidden = true;
   audioUi.errorRow.hidden = true;
+  if (!current.audioAvailable) {
+    audioUi.status.hidden = true;
+    audioUi.status.textContent = "";
+    return;
+  }
   audioUi.status.hidden = false;
   audioUi.status.textContent = "Making the audio…";
 
@@ -377,14 +384,17 @@ audioUi.player.addEventListener("ended", () => {
     audioUi.playBtn.textContent = "▶ Play explanation";
   }
 });
-function applyTranslationState(translation, voiceLabEnabled) {
+function applyTranslationState(translation, voiceLabEnabled, audioAvailable = true) {
   current.translation = translation || null;
+  current.audioAvailable = audioAvailable !== false && translation?.audio_available !== false;
   const isFallback = Boolean(translation?.fallback);
   if (isFallback) {
     audioUi.fallbackMsg.textContent =
-      (translation.warning || "Translation temporarily unavailable. Showing English fallback.") + " ";
+      (translation.warning || "Translation temporarily unavailable. Showing fallback summary.") + " ";
     audioUi.fallbackRow.hidden = false;
-    audioUi.aiTag.textContent = `AI-generated voice (${translation.effective_language || "en-IN"} fallback)`;
+    audioUi.aiTag.textContent = current.audioAvailable
+      ? `AI-generated voice (${translation.audio_language || translation.effective_language || "en-IN"} fallback)`
+      : "Audio paused (mixed-script fallback)";
   } else {
     audioUi.fallbackMsg.textContent = "";
     audioUi.fallbackRow.hidden = true;
@@ -402,6 +412,7 @@ audioUi.retryTransBtn.addEventListener("click", async () => {
   if (!scanId) return;
   audioUi.retryTransBtn.disabled = true;
   audioUi.retryTransBtn.textContent = "Translating…";
+  let hitQuota = false;
   try {
     const res = await fetch("/api/translate-retry", {
       method: "POST",
@@ -411,6 +422,7 @@ audioUi.retryTransBtn.addEventListener("click", async () => {
     const data = await res.json().catch(() => ({}));
     if (reqNo !== current.requestNo || scanId !== current.scanId) return;
     if (!res.ok) {
+      hitQuota = res.status === 429;
       audioUi.fallbackMsg.textContent = `${data.detail || "Translation is still unavailable."} `;
       return;
     }
@@ -418,15 +430,20 @@ audioUi.retryTransBtn.addEventListener("click", async () => {
     current.labLoadedScanId = null;
     stopMainAudio();
     stopAllAudio();
+    if (typeof data.state_version === "number") current.stateVersion = data.state_version;
     if (Array.isArray(data.segments)) current.segments = data.segments;
     renderTranscript(data.summary, current.segments);
-    applyTranslationState(data.translation, Boolean(data.voice_lab));
+    applyTranslationState(
+      data.translation,
+      Boolean(data.voice_lab),
+      data.audio_available !== false
+    );
     requestMainAudio();
   } catch (err) {
     if (reqNo !== current.requestNo || scanId !== current.scanId) return;
     audioUi.fallbackMsg.textContent = "Could not reach the server to retry translation. ";
   } finally {
-    audioUi.retryTransBtn.disabled = false;
+    audioUi.retryTransBtn.disabled = hitQuota;
     audioUi.retryTransBtn.textContent = "Retry translation";
   }
 });
@@ -749,8 +766,13 @@ function wireEditor(field, editor, getInitial) {
         $(id).load();
       }
 
+      if (typeof data.state_version === "number") current.stateVersion = data.state_version;
       if (Array.isArray(data.segments)) current.segments = data.segments;
-      applyTranslationState(data.translation, Boolean(data.voice_lab));
+      applyTranslationState(
+        data.translation,
+        Boolean(data.voice_lab),
+        data.audio_available !== false
+      );
       updateStubAndMath(data.bill, data.days_left, data.math, data.summary, current.segments);
       requestMainAudio();
       if ($("lab-details").open) loadVoiceLabClips();
@@ -966,6 +988,7 @@ $("lab-form").addEventListener("submit", async (e) => {
     comment: $("lab-comment").value.trim().slice(0, 300),
     ratings: { A: readRatings("a"), B: readRatings("b") },
     share_script: $("share-script").checked,
+    state_version: current.stateVersion,
   };
 
   try {
@@ -1362,6 +1385,7 @@ function renderBill(data) {
   const bill = data.bill || {};
   const notes = data.notes || {};
   current.notes = notes;
+  current.stateVersion = typeof data.state_version === "number" ? data.state_version : 0;
   current.outputLang = data.output_language || $("lang")?.value || "od-IN";
   current.edited = {};
   current.segments = Array.isArray(data.segments) ? data.segments : [];
@@ -1380,7 +1404,11 @@ function renderBill(data) {
 
   stopMainAudio();
   audioUi.section.hidden = true;
-  applyTranslationState(data.translation, Boolean(data.voice_lab));
+  applyTranslationState(
+    data.translation,
+    Boolean(data.voice_lab),
+    data.audio_available !== false
+  );
   syncEditLock();
 
   updateStubAndMath(bill, data.days_left, data.math, data.summary, current.segments);

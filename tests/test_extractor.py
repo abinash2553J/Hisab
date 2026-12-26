@@ -245,9 +245,96 @@ def test_frontend_never_renders_green_match_for_review_required_and_avoids_verif
     assert "Bill is verified" not in app_js and "Bill is verified" not in index_html
 
 
+def test_classification_and_description_confidence_required_for_green_match():
+    # 1. Missing description confidence on a described row prevents green match even if amount is high
+    bill_desc = normalize_bill(
+        {
+            "total_amount": 1000,
+            "charges": [{"description": "Energy charge", "amount": 1000, "kind": "usage"}],
+        }
+    )
+    math_desc = verify_bill(bill_desc)
+    notes_missing_desc_conf = {
+        "total_amount": {"confidence": 0.96},
+        "charges": [{"amount": {"confidence": 0.97}}],  # no description confidence
+    }
+    rec_missing_desc = evaluate_reconciliation(
+        bill_desc, math_desc, assess_confidence(bill_desc, notes_missing_desc_conf)
+    )
+    assert rec_missing_desc["display_status"] == "REVIEW_REQUIRED"
+    assert "charges.0.description" in rec_missing_desc["confidence_review"]["fields"]
+
+    # 2. Explicit supported kind without description: accepted ONLY when kind/row classification confidence is high
+    bill_kind_only = normalize_bill(
+        {
+            "total_amount": 1000,
+            "charges": [{"description": None, "amount": 1000, "kind": "usage"}],
+        }
+    )
+    math_kind = verify_bill(bill_kind_only)
+    assert math_kind["verification"] == "MATCH"
+
+    # Missing kind confidence -> REVIEW_REQUIRED
+    rec_no_kind_conf = evaluate_reconciliation(
+        bill_kind_only,
+        math_kind,
+        assess_confidence(
+            bill_kind_only,
+            {"total_amount": {"confidence": 0.95}, "charges": [{"amount": {"confidence": 0.98}}]},
+        ),
+    )
+    assert rec_no_kind_conf["display_status"] == "REVIEW_REQUIRED"
+    assert "charges.0.kind" in rec_no_kind_conf["confidence_review"]["fields"]
+
+    # High amount + high kind confidence -> ARITHMETIC_MATCH
+    rec_with_kind_conf = evaluate_reconciliation(
+        bill_kind_only,
+        math_kind,
+        assess_confidence(
+            bill_kind_only,
+            {
+                "total_amount": {"confidence": 0.95},
+                "charges": [{"amount": {"confidence": 0.98}, "kind": {"confidence": 0.93}}],
+            },
+        ),
+    )
+    assert rec_with_kind_conf["display_status"] == "ARITHMETIC_MATCH"
+
+    # 3. Excluded grand-total/subtotal row with low/missing confidence does not penalize active high-confidence lines
+    bill_with_excluded = normalize_bill(
+        {
+            "total_amount": 1000,
+            "charges": [
+                {"description": "Energy charge", "amount": 1000, "kind": "usage"},
+                {"description": "Net Amount Payable", "amount": 1000},
+            ],
+        }
+    )
+    math_excl = verify_bill(bill_with_excluded)
+    assert math_excl["used_charge_indices"] == [0]
+    assert math_excl["excluded_lines"] == [
+        {"description": "Net Amount Payable", "reason": "grand_total"}
+    ]
+    rec_excl = evaluate_reconciliation(
+        bill_with_excluded,
+        math_excl,
+        assess_confidence(
+            bill_with_excluded,
+            {
+                "total_amount": {"confidence": 0.96},
+                "charges": [
+                    {"description": {"confidence": 0.94}, "amount": {"confidence": 0.97}},
+                    {"description": {"confidence": 0.30}, "amount": {}},  # excluded row
+                ],
+            },
+        ),
+    )
+    assert rec_excl["display_status"] == "ARITHMETIC_MATCH"
+
+
+
 def test_scan_endpoint_returns_confidence_and_usage(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "DB_PATH", tmp_path / "hisab.db")
-    main.used.clear()
     main.scans.clear()
     monkeypatch.setattr(
         main,

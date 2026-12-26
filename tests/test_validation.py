@@ -31,7 +31,6 @@ from tests.helpers import VALID_JPEG, VALID_PNG, VALID_WEBP, make_png_bytes, mak
 def client(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "DB_PATH", tmp_path / "hisab.db")
     monkeypatch.setattr(main, "LOG", tmp_path / "results.jsonl")
-    main.used.clear()
     main.scans.clear()
     captured = {}
 
@@ -316,4 +315,102 @@ def test_dotenv_loaded_before_settings_and_precedence_and_validation(tmp_path):
         parse_tts_models("bulbul:v4-flash,bulbul:v3")
     with pytest.raises(ConfigError, match="Duplicate model"):
         parse_tts_models("bulbul:v4-flash,bulbul:v4-flash")
+
+
+def test_explicit_rate_limits_used_directly_without_sentinel_override(
+    tmp_path, monkeypatch
+):
+    from services.config import load_settings
+
+    # 1. DAILY_LIMIT=30, PER_IP_DAILY_LIMIT=15, GLOBAL_DAILY_LIMIT=10 -> effective 15 and 10
+    s_explicit = load_settings(
+        tmp_path,
+        environ={
+            "DAILY_LIMIT": "30",
+            "PER_IP_DAILY_LIMIT": "15",
+            "GLOBAL_DAILY_LIMIT": "10",
+        },
+    )
+    assert s_explicit["daily_limit"] == 30
+    assert s_explicit["per_ip_daily_limit"] == 15
+    assert s_explicit["global_daily_limit"] == 10
+
+    # 2. PER_IP_DAILY_LIMIT absent -> defaults to DAILY_LIMIT
+    s_default_ip = load_settings(
+        tmp_path,
+        environ={"DAILY_LIMIT": "25"},
+    )
+    assert s_default_ip["per_ip_daily_limit"] == 25
+
+    # 3. Verify /api/scan honors GLOBAL_DAILY_LIMIT=2 even when DAILY_LIMIT=30 and PER_IP_DAILY_LIMIT=15
+    monkeypatch.setattr(main, "DB_PATH", tmp_path / "quota.db")
+    monkeypatch.setattr(main, "LOG", tmp_path / "quota.jsonl")
+    monkeypatch.setattr(main, "DAILY_LIMIT", 30)
+    monkeypatch.setattr(main, "PER_IP_DAILY_LIMIT", 15)
+    monkeypatch.setattr(main, "GLOBAL_DAILY_LIMIT", 2)
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "1")
+    monkeypatch.setattr(
+        main,
+        "extract",
+        lambda name, data, mime, doc_lang="en-IN": SimpleNamespace(
+            result={"provider": "TPCODL", "total_amount": 500, "due_date": "20 January 2027"},
+            annotations={},
+        ),
+    )
+    c = TestClient(main.app)
+    assert (
+        c.post(
+            "/api/scan",
+            files={"file": ("bill.png", VALID_PNG, "image/png")},
+            data={"output_language": "en-IN"},
+            headers={"X-Forwarded-For": "198.51.100.1"},
+        ).status_code
+        == 200
+    )
+    assert (
+        c.post(
+            "/api/scan",
+            files={"file": ("bill.png", VALID_PNG, "image/png")},
+            data={"output_language": "en-IN"},
+            headers={"X-Forwarded-For": "198.51.100.2"},
+        ).status_code
+        == 200
+    )
+    # 3rd request hits GLOBAL_DAILY_LIMIT=2 (not raised to DAILY_LIMIT=30!)
+    assert (
+        c.post(
+            "/api/scan",
+            files={"file": ("bill.png", VALID_PNG, "image/png")},
+            data={"output_language": "en-IN"},
+            headers={"X-Forwarded-For": "198.51.100.3"},
+        ).status_code
+        == 429
+    )
+
+    # 4. Verify explicit PER_IP_DAILY_LIMIT=15 is NOT overridden by DAILY_LIMIT=30
+    monkeypatch.setattr(main, "DB_PATH", tmp_path / "ip15.db")
+    monkeypatch.setattr(main, "DAILY_LIMIT", 30)
+    monkeypatch.setattr(main, "PER_IP_DAILY_LIMIT", 15)
+    monkeypatch.setattr(main, "GLOBAL_DAILY_LIMIT", 100)
+    for _ in range(15):
+        assert (
+            c.post(
+                "/api/scan",
+                files={"file": ("bill.png", VALID_PNG, "image/png")},
+                data={"output_language": "en-IN"},
+                headers={"X-Forwarded-For": "198.51.100.99"},
+            ).status_code
+            == 200
+        )
+    # 16th scan from same IP hits explicit PER_IP_DAILY_LIMIT=15!
+    assert (
+        c.post(
+            "/api/scan",
+            files={"file": ("bill.png", VALID_PNG, "image/png")},
+            data={"output_language": "en-IN"},
+            headers={"X-Forwarded-For": "198.51.100.99"},
+        ).status_code
+        == 429
+    )
+
 

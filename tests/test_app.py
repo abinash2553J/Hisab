@@ -39,7 +39,6 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "DB_PATH", tmp_path / "hisab.db")
     monkeypatch.setattr(main, "LOG", tmp_path / "results.jsonl")
     monkeypatch.setattr(main, "TTS_MODELS", ["bulbul:v4-flash", "bulbul:v4-pro"])
-    main.used.clear()
     if hasattr(main, "scans"):
         main.scans.clear()
     monkeypatch.setattr(
@@ -98,7 +97,9 @@ def test_scan_hides_models(client):
     assert len(client.speak_calls) == 1
     assert client.get("/static/index.html").status_code == 200
 
-    main.DAILY_LIMIT = 100
+    old_ip, old_glob = main.PER_IP_DAILY_LIMIT, main.GLOBAL_DAILY_LIMIT
+    main.PER_IP_DAILY_LIMIT = 100
+    main.GLOBAL_DAILY_LIMIT = 100
     try:
         for _ in range(50):
             client.post(
@@ -109,7 +110,7 @@ def test_scan_hides_models(client):
         assert len(main.scans) == 50
         assert body["scan_id"] not in main.scans
     finally:
-        main.DAILY_LIMIT = 15
+        main.PER_IP_DAILY_LIMIT, main.GLOBAL_DAILY_LIMIT = old_ip, old_glob
 
 
 def test_unknown_scan_is_404(client):
@@ -284,7 +285,7 @@ def test_missing_units_stays_null(client, monkeypatch):
 
 
 def test_check_total(client):
-    sample_charges = [{"amount": a} for a in (80, 837, 37, 40, 215, 25)]
+    sample_charges = SAMPLE_BILL["charges"]
     assert check_total(sample_charges, 1234) == {"status": "match", "difference": 0}
     assert check_total(sample_charges, 1234.75)["status"] == "match"
 

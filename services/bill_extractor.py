@@ -1,6 +1,11 @@
 from decimal import Decimal
 
-from services.bill_calculator import classify_charge, to_decimal
+from services.bill_calculator import (
+    ALLOWED_CHARGE_KINDS,
+    classify_charge,
+    has_usable_description,
+    to_decimal,
+)
 
 TEXT_FIELDS = (
     "bill_number",
@@ -120,46 +125,76 @@ def assess_confidence(bill: dict, annotations: dict | None) -> dict:
         n = charge_notes[idx] if idx < len(charge_notes) and isinstance(charge_notes[idx], dict) else {}
         has_amt_sub = isinstance(n.get("amount"), dict)
         has_desc_sub = isinstance(n.get("description"), dict)
+        has_kind_sub = isinstance(n.get("kind"), dict)
         amt_n = n.get("amount") if has_amt_sub else {}
         desc_n = n.get("description") if has_desc_sub else {}
-        row_score = n.get("confidence") if isinstance(n.get("confidence"), (int, float)) and not isinstance(n.get("confidence"), bool) else None
+        kind_n = n.get("kind") if has_kind_sub else {}
+        row_score = (
+            float(n["confidence"])
+            if isinstance(n.get("confidence"), (int, float)) and not isinstance(n.get("confidence"), bool)
+            else None
+        )
 
         amt_score = (
             float(amt_n["confidence"])
             if isinstance(amt_n.get("confidence"), (int, float)) and not isinstance(amt_n.get("confidence"), bool)
-            else (float(row_score) if row_score is not None else None)
+            else row_score
         )
         desc_score = (
             float(desc_n["confidence"])
             if isinstance(desc_n.get("confidence"), (int, float)) and not isinstance(desc_n.get("confidence"), bool)
-            else (float(row_score) if row_score is not None else None)
+            else row_score
+        )
+        kind_score = (
+            float(kind_n["confidence"])
+            if isinstance(kind_n.get("confidence"), (int, float)) and not isinstance(kind_n.get("confidence"), bool)
+            else row_score
         )
 
-        needed_scores: list[float | None] = []
-        if ch.get("amount") is not None:
-            needed_scores.append(amt_score)
-        if ch.get("description"):
-            # Require description score if sub-annotations are structured or row_score exists; missing score stays unknown.
-            if has_desc_sub or not has_amt_sub:
-                needed_scores.append(desc_score)
+        usable_desc = has_usable_description(ch.get("description"))
+        raw_kind = (ch.get("kind") or "").strip().lower()
+        supported_kind = bool(raw_kind and raw_kind in ALLOWED_CHARGE_KINDS)
 
-        has_val = ch.get("amount") is not None or bool(ch.get("description"))
-        if not has_val or not needed_scores or any(s is None for s in needed_scores):
+        # Classification signal confidence: requires confidence on whichever signal(s) establish the row's arithmetic role.
+        if usable_desc:
+            if has_kind_sub and supported_kind:
+                role_score = (
+                    min(desc_score, kind_score)
+                    if (desc_score is not None and kind_score is not None)
+                    else None
+                )
+            else:
+                role_score = desc_score
+            role_tier = confidence_tier(ch.get("description"), role_score)
+        elif supported_kind:
+            role_score = kind_score
+            role_tier = confidence_tier(raw_kind, role_score)
+        else:
+            role_score = None
+            role_tier = "unknown"
+
+        amt_tier = confidence_tier(ch.get("amount"), amt_score)
+        desc_tier = confidence_tier(ch.get("description"), desc_score) if usable_desc else "unknown"
+
+        has_val = ch.get("amount") is not None or usable_desc or supported_kind
+        needed_scores = [amt_score, role_score] if ch.get("amount") is not None else [role_score]
+        if not has_val or any(s is None for s in needed_scores):
             min_score = min((s for s in needed_scores if s is not None), default=None)
             tier = "unknown"
         else:
             min_score = min(s for s in needed_scores if s is not None)
             tier = confidence_tier(
-                ch.get("amount") if ch.get("amount") is not None else ch.get("description"),
+                ch.get("amount") if ch.get("amount") is not None else (ch.get("description") or raw_kind),
                 min_score,
             )
-        has_src = _has_bbox(amt_n) or _has_bbox(desc_n) or _has_bbox(n)
+        has_src = _has_bbox(amt_n) or _has_bbox(desc_n) or _has_bbox(kind_n) or _has_bbox(n)
         charges_conf.append(
             {
                 "tier": tier,
                 "score": min_score,
-                "amount_tier": confidence_tier(ch.get("amount"), amt_score),
-                "description_tier": confidence_tier(ch.get("description"), desc_score),
+                "amount_tier": amt_tier,
+                "description_tier": desc_tier,
+                "classification_tier": role_tier,
                 "has_source": has_src,
             }
         )
@@ -228,11 +263,12 @@ def evaluate_reconciliation(
             info = c_conf[idx] if idx < len(c_conf) else {}
             ch = charges[idx] if idx < len(charges) else {}
             amt_tier = info.get("amount_tier", info.get("tier", "unknown"))
-            desc_tier = info.get("description_tier", "high")
+            role_tier = info.get("classification_tier", info.get("description_tier", "unknown"))
             if amt_tier != "high":
                 flagged.append(f"charges.{idx}.amount")
-            if ch.get("description") and desc_tier != "high":
-                flagged.append(f"charges.{idx}.description")
+            if role_tier != "high":
+                label_key = "description" if has_usable_description(ch.get("description")) else "kind"
+                flagged.append(f"charges.{idx}.{label_key}")
     elif src == "top_level":
         for fld in arithmetic.get("used_fields") or []:
             if fld in edited:

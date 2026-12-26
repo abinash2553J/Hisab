@@ -201,3 +201,46 @@ def test_paired_pre_tax_and_tax_inclusive_subtotals_reconcile_cleanly():
         }
     ]
 
+
+def test_unlabelled_or_unsupported_kind_charges_never_default_to_additive():
+    # 1. Amount present, description absent, kind absent -> INSUFFICIENT_DATA
+    res_no_desc = verify_bill([{"amount": 1000}], 1000)
+    assert res_no_desc["verification"] == "INSUFFICIENT_DATA"
+    assert res_no_desc["excluded_lines"] == [
+        {"description": "row #1", "reason": "missing_or_ambiguous_classification"}
+    ]
+
+    # 2. Blank whitespace description + unknown kind -> INSUFFICIENT_DATA
+    assert classify_charge("   ", "mystery_kind") == "unclassified"
+    res_bad_kind = verify_bill(
+        [{"description": "   ", "amount": 1000, "kind": "mystery_kind"}], 1000
+    )
+    assert res_bad_kind["verification"] == "INSUFFICIENT_DATA"
+    assert res_bad_kind["excluded_lines"][0]["reason"] == "unsupported_kind:mystery_kind"
+
+    # 3. Description present, but unsupported kind -> INSUFFICIENT_DATA
+    res_desc_bad_kind = verify_bill(
+        [{"description": "Fixed charge", "amount": 1000, "kind": "not_in_allowlist"}],
+        1000,
+    )
+    assert res_desc_bad_kind["verification"] == "INSUFFICIENT_DATA"
+    assert res_desc_bad_kind["excluded_lines"] == [
+        {"description": "Fixed charge", "reason": "unsupported_kind:not_in_allowlist"}
+    ]
+
+    # 4. Contradictory/ambiguous description -> INSUFFICIENT_DATA
+    res_contradictory = verify_bill(
+        [{"description": "Sub Total / Prompt Payment Rebate", "amount": 1000}],
+        1000,
+    )
+    assert res_contradictory["verification"] == "INSUFFICIENT_DATA"
+
+    # 5. Placeholder description without explicit supported kind -> INSUFFICIENT_DATA
+    assert verify_bill([{"description": "N/A", "amount": 1000}], 1000)["verification"] == "INSUFFICIENT_DATA"
+
+    # 6. Explicit supported kind without description is allowed by arithmetic layer
+    res_explicit_kind = verify_bill([{"amount": 1000, "kind": "usage"}], 1000)
+    assert res_explicit_kind["verification"] == "MATCH"
+    assert res_explicit_kind["used_charge_indices"] == [0]
+
+

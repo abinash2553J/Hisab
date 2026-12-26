@@ -27,9 +27,9 @@ Hisab does not merely read a bill aloud: it extracts structured fields with boun
 ## 3. Features
 
 - **Decoupled Document & Output Languages:** Extract bills printed in English (`en-IN`), Odia (`od-IN`), Hindi (`hi-IN`), or mixed Indic (`auto` → `indic`) and generate explanations independently in `od-IN`, `hi-IN`, or `en-IN`.
-- **Confidence-Aware Deterministic Reconciliation:** Categorizes additive charges, pre-tax vs tax-inclusive subtotals, taxes, previous balances, payments, discounts/rebates, adjustments, and grand-total rows in Python `Decimal`. Ambiguous subtotal/tax relationships return `INSUFFICIENT_DATA` rather than guessing. Raw arithmetic `MATCH` is paired with `evaluate_reconciliation` so green **Arithmetic reconciles** appears only when every participating input has high OCR confidence (`>= 0.85`); low or missing confidence renders **Source values need review** (never claiming a bill itself is verified).
-- **Resilient Translation & Atomic Corrections:** If Sarvam Mayura is temporarily unavailable, `/api/scan` and `/api/correct` still return the extracted bill, confidence metadata, and arithmetic result with an explicit `en-IN` fallback summary, matching English TTS configuration, paused Voice Lab voting, and `POST /api/translate-retry`. Inline corrections validate unambiguous dates and commit atomically across SQLite and memory.
-- **Consent-First Privacy & Deterministic Deletion:** Spoken explanation scripts are never written to SQLite before voting and are retained with feedback only if the user explicitly opts in. `DELETE /api/scan/{scan_id}` removes active session data and scrubs retained script text across both SQLite and `results.jsonl` (it cannot delete provider-side processing copies held by Sarvam AI).
+- **Confidence-Aware Deterministic Reconciliation:** Categorizes only explicitly allowlisted charge `kind` values (`basic`, `usage`, `tax`, `extra`, `credit`, `subtotal`, `subtotal_pre_tax`, `subtotal_tax_inclusive`, `grand_total`, `balance`, `payment`, `discount`, `rebate`, `adjustment`) and usable descriptions in Python `Decimal`. Unlabelled or unsupported-kind rows and ambiguous subtotal/tax combinations return `INSUFFICIENT_DATA` rather than defaulting to `additive`. Green **Arithmetic reconciles** (`ARITHMETIC_MATCH`) requires high OCR confidence (`>= 0.85`) on `total_amount` and on both the amount and classification/description signal of every participating row; otherwise the UI renders **Source values need review** (`REVIEW_REQUIRED`).
+- **Truthful Translation Fallback, Bounded Retry & Race-Safe Transitions:** If Sarvam Mayura fails on pure-ASCII English source segments, `/api/scan` returns an `en-IN` audio fallback with Voice Lab paused. If extracted fields contain Indic script fragments, `/api/scan` returns `effective_language: "mixed"`, `audio_language: null`, and `audio_available: false` so mixed-script text is never mislabeled as pure English or sent to incompatible TTS voices. `POST /api/translate-retry` is idempotent once translated and bounded by SQLite per-scan and per-IP quotas. Corrections, retries, votes, and deletions serialize per scan and verify SQLite `state_version` + `rowcount == 1` atomically.
+- **Consent-First Privacy & Versioned Legacy Migration:** Spoken explanation scripts are never persisted before voting and are saved locally with feedback (`consent_policy_version = 2`) only when the user opts in. Startup/access runs versioned migration `purge_legacy_unconsented_scripts_v1` (`schema_migrations` v1, failing closed if storage cannot be cleaned) to purge any pre-v2 `evaluations.summary`, `feedback_votes.script`, and `results.jsonl` `script` fields. `DELETE /api/scan/{scan_id}` removes active memory and scrubs all local script copies (preserving only non-identifying aggregate vote fields: `evaluation_id`, `output_lang`, `doc_lang`, `models`, `voices`, `winner`, `caught`, `ratings`, and optional `comment` if already voted). Local deletion cannot remove data already processed or retained by Sarvam AI on provider servers.
 - **Four-Tier Confidence & Click-to-Locate Evidence Lens:** Flags `High confidence` (`0.85–1.00`), `Review recommended` (`0.60–0.84`), `Low confidence` (`< 0.60`), and `Unknown` (missing, shown as `Not found`, never `₹0`). Tapping any charge or overview value frames its bounding box on the original bill image.
 - **Distinct Visual Indicators:** Separates **Yellow** (additional charges), **Amber dashed warning** (low/review extraction confidence), **Green** (reconciliation matched), and **Red** (calculation discrepancy), paired with plain-language labels and an on-screen legend.
 - **Independent Dual-Model Speech & Blind Voice Lab:** Preserves both `bulbul:v4-flash` and `bulbul:v4-pro` with isolated error handling so one model failing never blocks the other or the text summary. Model names remain hidden on the server until a listener submits their vote.
@@ -73,10 +73,12 @@ Process environment variables take precedence over `.env`; `.env` is loaded befo
 | `TTS_MODELS` | `bulbul:v4-flash,bulbul:v4-pro` | Comma-separated Bulbul models for Listen Along & Voice Lab |
 | `ADMIN_TOKEN` | *(empty — disables admin routes)* | Secret token required via `X-Admin-Token` or `Authorization: Bearer` for `/api/results` and `/api/report.csv` |
 | `HISAB_DB_PATH` | `hisab.db` | SQLite database path for rate limits, evaluation sessions, and votes |
-| `DAILY_LIMIT` | `15` | Default daily scan cap |
-| `PER_IP_DAILY_LIMIT` | `15` | Per-IP daily scan limit |
-| `GLOBAL_DAILY_LIMIT` | `50` | Global daily scan API budget across all users |
+| `DAILY_LIMIT` | `15` | Default per-IP daily scan cap when `PER_IP_DAILY_LIMIT` is unset |
+| `PER_IP_DAILY_LIMIT` | `DAILY_LIMIT` (`15`) | Independently enforced per-IP daily scan limit (explicit values always win) |
+| `GLOBAL_DAILY_LIMIT` | `50` | Independently enforced hard global daily scan cap across all users (explicit values always win) |
 | `FEEDBACK_HOURLY_LIMIT` | `20` | Per-IP hourly feedback submission limit |
+| `TRANSLATE_RETRY_PER_SCAN_LIMIT` | `3` | Maximum Mayura retry attempts per fallback scan (persisted in SQLite) |
+| `TRANSLATE_RETRY_HOURLY_IP_LIMIT` | `15` | Maximum Mayura retry attempts per IP per hour (persisted in SQLite) |
 | `TRUST_PROXY_HEADERS` | `0` | Set to `1` only behind a trusted reverse proxy setting `X-Forwarded-For` |
 
 ## 7. API Endpoints
@@ -85,13 +87,14 @@ Process environment variables take precedence over `.env`; `.env` is loaded befo
 |---|---|---|
 | `GET /` | Public | Hisab product landing page & interactive trilingual preview |
 | `GET /app` | Public | Main Hisab bill scanner application |
-| `POST /api/scan` | Public (rate-limited) | Multipart upload (`file`, `output_language` / `lang`, `document_language`). Returns `scan_id`, `bill`, `confidence`, `usage`, `math`, `segments`, `summary`, `days_left`, `voice_lab`. |
-| `POST /api/speak` | Public | Synthesizes cached full or per-segment audio for blinded label `A` or `B`. |
+| `POST /api/scan` | Public (rate-limited) | Multipart upload (`file`, `output_language` / `lang`, `document_language`). Returns `scan_id`, `state_version`, `bill`, `confidence`, `reconciliation`, `usage`, `math`, `segments`, `summary`, `effective_language`, `audio_language`, `audio_available`, `translation`, `days_left`, `voice_lab`. |
+| `POST /api/translate-retry` | Public (rate-limited) | Idempotent on already-translated scans (`reused: true`); otherwise retries Mayura within per-scan and per-IP SQLite budgets and atomically updates `state_version`, language labels, `audio_available`, and `voice_lab`. |
+| `POST /api/speak` | Public | Synthesizes cached full or per-segment audio for blinded label `A` or `B` (`409` if `audio_available` is `false`). |
 | `POST /api/voices` | Public | Independently synthesizes blinded `A` and `B` clips (`status: "success" \| "failed"`) so one model failing never blocks the other. |
-| `POST /api/correct` | Public | Updates `total_amount` or `due_date` (max 3 edits, locked after voting), recalculates `math`, and invalidates stale audio. |
+| `POST /api/correct` | Public | Race-safe update of `total_amount` or unambiguous `due_date` (max 3 edits, locked after voting via `state_version` + `voted = 0` rowcount check). |
 | `POST /api/compare` | Public | Compares two active `scan_id`s across total, units, and line items. |
-| `DELETE /api/scan/{scan_id}` | Public | Purges in-memory bill/audio and removes unvoted evaluation data (or scrubs stored summary). |
-| `POST /api/feedback` | Public (rate-limited) | Records one vote per server-issued `scan_id` (comprehension of amount, due date, charge names, clarity + optional 1–5 ratings) and reveals `models`. |
+| `DELETE /api/scan/{scan_id}` | Public | Removes unvoted evaluation data or atomically scrubs retained `script` text across SQLite and `results.jsonl` alongside active memory. |
+| `POST /api/feedback` | Public (rate-limited) | Race-safe single vote per `scan_id` (`state_version` checked; local `script` retained only on explicit opt-in under `consent_policy_version = 2`) and reveals `models`. |
 | `GET /api/results` | Admin (`X-Admin-Token`) | Aggregated per-model, per-language comprehension and preference counts (never includes bill scripts). |
 | `GET /api/report.csv` | Admin (`X-Admin-Token`) | Formula-escaped CSV export of voice evaluations. |
 

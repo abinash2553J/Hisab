@@ -91,6 +91,16 @@ def load_settings(
     feedback_limit = parse_positive_int(
         "FEEDBACK_HOURLY_LIMIT", get_var("FEEDBACK_HOURLY_LIMIT"), 20
     )
+    retry_per_scan_limit = parse_positive_int(
+        "TRANSLATE_RETRY_PER_SCAN_LIMIT",
+        get_var("TRANSLATE_RETRY_PER_SCAN_LIMIT"),
+        3,
+    )
+    retry_hourly_ip_limit = parse_positive_int(
+        "TRANSLATE_RETRY_HOURLY_IP_LIMIT",
+        get_var("TRANSLATE_RETRY_HOURLY_IP_LIMIT"),
+        15,
+    )
     tts_models = parse_tts_models(get_var("TTS_MODELS"), DEFAULT_MODELS)
 
     return {
@@ -102,5 +112,7 @@ def load_settings(
         "per_ip_daily_limit": per_ip_limit,
         "global_daily_limit": global_limit,
         "feedback_hourly_limit": feedback_limit,
+        "translate_retry_per_scan_limit": retry_per_scan_limit,
+        "translate_retry_hourly_ip_limit": retry_hourly_ip_limit,
         "trust_proxy_headers": (get_var("TRUST_PROXY_HEADERS", "0") or "0").strip() == "1",
     }

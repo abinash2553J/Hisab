@@ -47,6 +47,39 @@ _TAX_RE = re.compile(
 
 SUBTOTAL_CATEGORIES = ("subtotal", "subtotal_pre_tax", "subtotal_tax_inclusive")
 
+ALLOWED_CHARGE_KINDS = frozenset(
+    {
+        "basic",
+        "usage",
+        "tax",
+        "extra",
+        "credit",
+        "subtotal",
+        "subtotal_pre_tax",
+        "pre_tax_subtotal",
+        "subtotal_tax_inclusive",
+        "tax_inclusive_subtotal",
+        "grand_total",
+        "balance",
+        "payment",
+        "discount",
+        "rebate",
+        "adjustment",
+    }
+)
+
+_LETTER_RE = re.compile(r"[A-Za-z\u0900-\u0DFF]")
+_PLACEHOLDER_DESC = frozenset(
+    {"unknown", "n/a", "na", "none", "null", "unclassified", "ambiguous", "tbd"}
+)
+
+
+def has_usable_description(description: str | None) -> bool:
+    desc = (description or "").strip()
+    if not desc or desc.lower() in _PLACEHOLDER_DESC:
+        return False
+    return bool(_LETTER_RE.search(desc))
+
 
 def to_decimal(value) -> Decimal | None:
     if value is None or isinstance(value, bool) or value == "":
@@ -73,25 +106,40 @@ def classify_charge(description: str | None, kind: str | None) -> str:
     desc = (description or "").strip()
     k = (kind or "").strip().lower()
 
-    if k == "grand_total" or _GRAND_TOTAL_RE.search(desc):
+    if k and k not in ALLOWED_CHARGE_KINDS:
+        return "unclassified"
+
+    usable_desc = has_usable_description(desc)
+    if not usable_desc and not k:
+        return "unclassified"
+
+    # Reject descriptions that combine contradictory structural roles (e.g. subtotal + rebate/payment)
+    if usable_desc and _SUBTOTAL_RE.search(desc) and (_DISCOUNT_RE.search(desc) or _PAYMENT_RE.search(desc)):
+        return "unclassified"
+
+    if k == "grand_total" or (usable_desc and _GRAND_TOTAL_RE.search(desc)):
         return "grand_total"
-    if k in ("subtotal_pre_tax", "pre_tax_subtotal") or _SUBTOTAL_PRE_TAX_RE.search(desc):
+    if k in ("subtotal_pre_tax", "pre_tax_subtotal") or (usable_desc and _SUBTOTAL_PRE_TAX_RE.search(desc)):
         return "subtotal_pre_tax"
-    if k in ("subtotal_tax_inclusive", "tax_inclusive_subtotal") or _SUBTOTAL_TAX_INCL_RE.search(desc):
+    if k in ("subtotal_tax_inclusive", "tax_inclusive_subtotal") or (
+        usable_desc and _SUBTOTAL_TAX_INCL_RE.search(desc)
+    ):
         return "subtotal_tax_inclusive"
-    if k == "subtotal" or _SUBTOTAL_RE.search(desc):
+    if k == "subtotal" or (usable_desc and _SUBTOTAL_RE.search(desc)):
         return "subtotal"
-    if k == "payment" or _PAYMENT_RE.search(desc):
+    if k == "payment" or (usable_desc and _PAYMENT_RE.search(desc)):
         return "payment"
-    if k in ("discount", "rebate", "credit") or _DISCOUNT_RE.search(desc):
+    if k in ("discount", "rebate", "credit") or (usable_desc and _DISCOUNT_RE.search(desc)):
         return "discount"
-    if k == "adjustment" or _ADJUSTMENT_RE.search(desc):
+    if k == "adjustment" or (usable_desc and _ADJUSTMENT_RE.search(desc)):
         return "adjustment"
-    if k == "balance" or _BALANCE_RE.search(desc):
+    if k == "balance" or (usable_desc and _BALANCE_RE.search(desc)):
         return "previous_balance"
-    if k == "tax" or _TAX_RE.search(desc):
+    if k == "tax" or (usable_desc and _TAX_RE.search(desc)):
         return "tax"
-    return "additive"
+    if k in ("basic", "usage", "extra") or usable_desc:
+        return "additive"
+    return "unclassified"
 
 
 def _signed_amount(category: str, raw: Decimal, description: str | None) -> Decimal:
@@ -193,12 +241,23 @@ def verify_bill(
         return _insufficient(printed_dec, "No itemised charges available to verify the total.")
 
     parsed = []
+    unclassified_rows: list[dict] = []
     for idx, item in enumerate(charges):
         if not isinstance(item, dict):
             return _insufficient(printed_dec, "Malformed charge entry.")
-        desc = str(item.get("description") or "").strip()
-        cat = classify_charge(desc, item.get("kind"))
+        raw_desc = str(item.get("description") or "").strip()
+        raw_kind = str(item.get("kind") or "").strip()
+        cat = classify_charge(raw_desc, raw_kind)
         amt = to_decimal(item.get("amount"))
+        if cat == "unclassified":
+            row_label = raw_desc or f"row #{idx + 1}"
+            reason = (
+                f"unsupported_kind:{raw_kind.lower()}"
+                if raw_kind and raw_kind.lower() not in ALLOWED_CHARGE_KINDS
+                else "missing_or_ambiguous_classification"
+            )
+            unclassified_rows.append({"description": row_label, "reason": reason})
+            continue
         if amt is None:
             if cat in ("grand_total", *SUBTOTAL_CATEGORIES):
                 continue
@@ -207,10 +266,18 @@ def verify_bill(
             {
                 "index": idx,
                 "field": item.get("_field"),
-                "description": desc or cat,
+                "description": raw_desc or raw_kind.lower() or cat,
                 "category": cat,
                 "raw": amt,
             }
+        )
+
+    if unclassified_rows:
+        names = ", ".join(r["description"] for r in unclassified_rows)
+        return _insufficient(
+            printed_dec,
+            f"Cannot safely classify charge line(s) ({names}); description or supported kind is missing or ambiguous.",
+            unclassified_rows,
         )
 
     excluded: list[dict] = []

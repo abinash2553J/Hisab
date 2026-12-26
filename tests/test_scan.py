@@ -14,7 +14,6 @@ def scan_env(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "DB_PATH", tmp_path / "hisab.db")
     monkeypatch.setattr(main, "LOG", tmp_path / "results.jsonl")
     monkeypatch.setattr(main, "TTS_MODELS", ["bulbul:v4-flash", "bulbul:v4-pro"])
-    main.used.clear()
     main.scans.clear()
 
     state = {"extract_calls": [], "translate_calls": [], "speak_calls": []}
@@ -327,5 +326,208 @@ def test_atomic_correction_rolls_back_on_db_errors_and_rejects_malformed_dates(
     assert cb["voice_lab"] is False
     assert main.scans[scan_id]["corrections"] == 1
     assert main.scans[scan_id]["audio"] == {}
+
+
+def test_full_language_fallback_matrix_never_mislabels_mixed_indic_as_english(
+    scan_env, monkeypatch
+):
+    from fastapi import HTTPException
+
+    client, state = scan_env
+
+    def rich_extract(name, data, mime, document_language="en-IN"):
+        if document_language == "od-IN":
+            return SimpleNamespace(
+                result={
+                    "provider": "ଟାଟା ପାୱାର ଓଡ଼ିଶା",
+                    "total_amount": 980,
+                    "due_date": "15 January 2027",
+                    "charges": [{"description": "ସ୍ଥାୟୀ ଶୁଳ୍କ", "amount": 980, "kind": "basic"}],
+                },
+                annotations={},
+            )
+        if document_language == "hi-IN":
+            return SimpleNamespace(
+                result={
+                    "provider": "उत्तर प्रदेश पावर कॉर्पोरेशन",
+                    "total_amount": 1120,
+                    "due_date": "18 January 2027",
+                    "charges": [{"description": "स्थायी शुल्क", "amount": 1120, "kind": "basic"}],
+                },
+                annotations={},
+            )
+        if document_language == "auto":
+            return SimpleNamespace(
+                result={
+                    "provider": "ଟାଟା ପାୱାର / टाटा पावर",
+                    "total_amount": 760,
+                    "due_date": "22 January 2027",
+                    "charges": [{"description": "ସ୍ଥାୟୀ ଶୁଳ୍କ / शुल्क", "amount": 760, "kind": "basic"}],
+                },
+                annotations={},
+            )
+        return SimpleNamespace(
+            result={
+                "provider": "TPCODL",
+                "total_amount": 1500,
+                "due_date": "20 January 2027",
+                "charges": [{"description": "Energy charge", "amount": 1500, "kind": "usage"}],
+            },
+            annotations={},
+        )
+
+    monkeypatch.setattr(main, "extract", rich_extract)
+
+    # 1. Success cases across Hindi/Odia/English pairs
+    for doc_l, out_l in [("en-IN", "hi-IN"), ("hi-IN", "en-IN"), ("od-IN", "en-IN")]:
+        ok = client.post(
+            "/api/scan",
+            files={"file": ("bill.png", VALID_PNG, "image/png")},
+            data={"document_language": doc_l, "output_language": out_l},
+        )
+        assert ok.status_code == 200
+        b = ok.json()
+        assert b["effective_language"] == out_l
+        assert b["audio_language"] == out_l
+        assert b["audio_available"] is True
+        assert b["voice_lab"] is True
+
+    # 2. Failure cases:
+    monkeypatch.setattr(
+        main,
+        "post",
+        lambda path, body: (_ for _ in ()).throw(HTTPException(502, "Mayura down")),
+    )
+
+    # 2a. English document -> Hindi/Odia output on Mayura failure: pure English text -> truthful en-IN audio fallback
+    for out_l in ("od-IN", "hi-IN"):
+        r_en = client.post(
+            "/api/scan",
+            files={"file": ("bill.png", VALID_PNG, "image/png")},
+            data={"document_language": "en-IN", "output_language": out_l},
+        ).json()
+        assert r_en["effective_language"] == "en-IN"
+        assert r_en["audio_language"] == "en-IN"
+        assert r_en["audio_available"] is True
+        assert r_en["voice_lab"] is False
+        state["speak_calls"].clear()
+        v_en = client.post("/api/voices", json={"scan_id": r_en["scan_id"]})
+        assert v_en.status_code == 200
+        assert {l for (_, l, _) in state["speak_calls"]} == {"en-IN"}
+        assert {m for (_, _, m) in state["speak_calls"]} == {"bulbul:v4-flash", "bulbul:v4-pro"}
+
+    # 2b. Odia, Hindi, and mixed Indic documents -> English output on Mayura failure:
+    # NEVER claim pure en-IN, NEVER send mixed script to English TTS, pause TTS & Voice Lab!
+    for doc_l in ("od-IN", "hi-IN", "auto"):
+        state["speak_calls"].clear()
+        r_mix = client.post(
+            "/api/scan",
+            files={"file": ("bill.png", VALID_PNG, "image/png")},
+            data={"document_language": doc_l, "output_language": "en-IN"},
+        )
+        assert r_mix.status_code == 200
+        mb = r_mix.json()
+        assert mb["effective_language"] == "mixed"
+        assert mb["audio_language"] is None
+        assert mb["audio_available"] is False
+        assert mb["voice_lab"] is False
+        assert mb["translation"]["status"] == "fallback_mixed"
+
+        sp_blocked = client.post("/api/speak", json={"scan_id": mb["scan_id"], "label": "A"})
+        assert sp_blocked.status_code == 409
+        v_blocked = client.post("/api/voices", json={"scan_id": mb["scan_id"]}).json()
+        assert v_blocked["audio_available"] is False
+        assert v_blocked["voices"]["A"]["status"] == "failed"
+        assert state["speak_calls"] == []
+
+
+def test_translation_retry_is_idempotent_quota_bounded_and_fails_closed(
+    scan_env, monkeypatch
+):
+    from fastapi import HTTPException
+    from services.storage import StorageError
+
+    client, state = scan_env
+
+    # 1. Already-translated scan -> retry is an idempotent no-op (zero extra Mayura calls)
+    state["translate_calls"].clear()
+    ok_scan = client.post(
+        "/api/scan",
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
+        data={"document_language": "en-IN", "output_language": "hi-IN"},
+    ).json()
+    calls_after_scan = len(state["translate_calls"])
+    assert calls_after_scan >= 1
+
+    noop_retry = client.post("/api/translate-retry", json={"scan_id": ok_scan["scan_id"]})
+    assert noop_retry.status_code == 200
+    assert noop_retry.json()["reused"] is True
+    assert len(state["translate_calls"]) == calls_after_scan
+
+    # 2. Per-scan retry limit enforced across restarts
+    monkeypatch.setattr(main, "TRANSLATE_RETRY_PER_SCAN_LIMIT", 2)
+    monkeypatch.setattr(main, "TRANSLATE_RETRY_HOURLY_IP_LIMIT", 10)
+    fail_calls = []
+
+    def always_fail_post(path, body):
+        fail_calls.append(body)
+        raise HTTPException(502, "Mayura down")
+
+    monkeypatch.setattr(main, "post", always_fail_post)
+    fb_scan = client.post(
+        "/api/scan",
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
+        data={"document_language": "en-IN", "output_language": "od-IN"},
+    ).json()
+    fsid = fb_scan["scan_id"]
+    fail_calls.clear()
+
+    # Attempt 1 & 2 reach Mayura and return 502
+    assert client.post("/api/translate-retry", json={"scan_id": fsid}).status_code == 502
+    assert client.post("/api/translate-retry", json={"scan_id": fsid}).status_code == 502
+    assert len(fail_calls) == 2
+
+    # Attempt 3 is blocked by SQLite per-scan retry budget (429) without calling Mayura
+    r_cap = client.post("/api/translate-retry", json={"scan_id": fsid})
+    assert r_cap.status_code == 429
+    assert len(fail_calls) == 2
+
+    # 3. Per-IP retry budget enforced across scans
+    monkeypatch.setattr(main, "TRANSLATE_RETRY_PER_SCAN_LIMIT", 5)
+    monkeypatch.setattr(main, "TRANSLATE_RETRY_HOURLY_IP_LIMIT", 3)  # 2 already used above!
+    fb_scan2 = client.post(
+        "/api/scan",
+        files={"file": ("bill.png", VALID_PNG, "image/png")},
+        data={"document_language": "en-IN", "output_language": "od-IN"},
+    ).json()
+    assert client.post("/api/translate-retry", json={"scan_id": fb_scan2["scan_id"]}).status_code == 502
+    # Next retry from same IP exceeds hourly IP budget of 3 -> 429
+    assert client.post("/api/translate-retry", json={"scan_id": fb_scan2["scan_id"]}).status_code == 429
+
+    # 4. Retry after vote is rejected (409)
+    vote_ok = client.post(
+        "/api/feedback",
+        json={
+            "scan_id": ok_scan["scan_id"],
+            "winner": "A",
+            "caught": {
+                "A": {"amount": True, "date": True, "names": True, "clarity": True},
+                "B": {"amount": False, "date": False, "names": False, "clarity": False},
+            },
+            "comment": "",
+            "share_script": False,
+        },
+    )
+    assert vote_ok.status_code == 200
+    assert client.post("/api/translate-retry", json={"scan_id": ok_scan["scan_id"]}).status_code == 409
+
+    # 5. Rate-limit storage failure fails closed with safe 503
+    monkeypatch.setattr(
+        main,
+        "consume_rate_limits",
+        lambda *a, **k: (_ for _ in ()).throw(StorageError("sqlite locked")),
+    )
+    assert client.post("/api/translate-retry", json={"scan_id": fb_scan2["scan_id"]}).status_code == 503
+
 
 
